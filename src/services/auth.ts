@@ -13,13 +13,22 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.metadata.readonly',
 ];
 
+const fallbackFirebaseConfig = {
+  apiKey: "AIzaSyBhBPeQeB0_UcDEtDBWroQmFb_bT3vtI4g",
+  authDomain: "gen-lang-client-0152295005.firebaseapp.com",
+  projectId: "gen-lang-client-0152295005",
+  storageBucket: "gen-lang-client-0152295005.firebasestorage.app",
+  messagingSenderId: "166412287728",
+  appId: "1:166412287728:web:7eed5428ae18419c37cc35",
+};
+
 const resolvedFirebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || (firebaseConfigJson as any).apiKey || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || (firebaseConfigJson as any).authDomain || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || (firebaseConfigJson as any).projectId || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || (firebaseConfigJson as any).storageBucket || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || (firebaseConfigJson as any).messagingSenderId || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || (firebaseConfigJson as any).appId || '',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || (firebaseConfigJson as any)?.apiKey || fallbackFirebaseConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || (firebaseConfigJson as any)?.authDomain || fallbackFirebaseConfig.authDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || (firebaseConfigJson as any)?.projectId || fallbackFirebaseConfig.projectId,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || (firebaseConfigJson as any)?.storageBucket || fallbackFirebaseConfig.storageBucket,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || (firebaseConfigJson as any)?.messagingSenderId || fallbackFirebaseConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || (firebaseConfigJson as any)?.appId || fallbackFirebaseConfig.appId,
 };
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
