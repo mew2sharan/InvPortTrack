@@ -45,9 +45,7 @@ const ALLOCATION_COLORS = [
 ];
 
 const QUICK_RANGES: { id: ChartRange; label: string }[] = [
-  { id: '1d', label: '1D' },
-  { id: '5d', label: '5D' },
-  { id: '1mo', label: '1M' },
+  { id: '1mo', label: 'Last 30 Days' },
   { id: '3mo', label: '3M' },
   { id: '1y', label: '1Y' },
 ];
