@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
+import { User } from './services/auth';
 import {
   ArrowLeftRight,
   Bell,
