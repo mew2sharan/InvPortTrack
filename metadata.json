@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Portfolio",
+  "description": "Real-time stock portfolio tracker and market trends terminal synced directly to your Google Drive Sheets with automated price change alerts and dark mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

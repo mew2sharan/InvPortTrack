@@ -1,0 +1,864 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ArrowRight, Plus, TrendingUp } from 'lucide-react';
+import {
+  ChartRange,
+  DividendRecord,
+  Holding,
+  MarketChartData,
+  MarketQuote,
+  NavSection,
+  PortfolioSummary,
+  Trade,
+} from '../types/portfolio';
+import { fetchMarketChart } from '../services/marketApi';
+import {
+  formatCurrency,
+  formatPercent,
+  formatShares,
+  formatSignedCurrency,
+  inferSectorForTicker,
+} from '../utils/portfolioMath';
+import { Sparkline } from './Sparkline';
+
+const ALLOCATION_COLORS = [
+  '#2563eb',
+  '#10b981',
+  '#f59e0b',
+  '#6366f1',
+  '#06b6d4',
+  '#ec4899',
+  '#84cc16',
+  '#64748b',
+];
+
+const QUICK_RANGES: { id: ChartRange; label: string }[] = [
+  { id: '1d', label: '1D' },
+  { id: '5d', label: '5D' },
+  { id: '1mo', label: '1M' },
+  { id: '3mo', label: '3M' },
+  { id: '1y', label: '1Y' },
+];
+
+interface OverviewSectionProps {
+  summary: PortfolioSummary;
+  holdings: Holding[];
+  trades: Trade[];
+  quotes: Record<string, MarketQuote>;
+  dividends?: DividendRecord[];
+  loadingSheet: boolean;
+  darkMode: boolean;
+  onNavigate: (section: NavSection) => void;
+  onInspectTicker: (ticker: string) => void;
+  onOpenNewTrade: (ticker?: string) => void;
+}
+
+export function OverviewSection({
+  summary,
+  holdings,
+  quotes,
+  dividends = [],
+  loadingSheet,
+  darkMode,
+  onNavigate,
+  onInspectTicker,
+  onOpenNewTrade,
+}: OverviewSectionProps) {
+  const defaultSymbol = holdings[0]?.ticker || '^GSPC';
+  const [selectedSymbol, setSelectedSymbol] = useState<string>(defaultSymbol);
+  const [chartRange, setChartRange] = useState<ChartRange>('1mo');
+  const [chartData, setChartData] = useState<MarketChartData | null>(null);
+  const [loadingChart, setLoadingChart] = useState(false);
+
+  // Sync selected symbol when portfolio first populates
+  useEffect(() => {
+    if (holdings.length > 0 && selectedSymbol === '^GSPC') {
+      setSelectedSymbol(holdings[0].ticker);
+    }
+  }, [holdings, selectedSymbol]);
+
+  const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadVol = async () => {
+      const sym = holdings[0]?.ticker || '^GSPC';
+      try {
+        const data = await fetchMarketChart(sym, '1y');
+        if (active && data?.points?.length > 1) {
+          const returns: number[] = [];
+          for (let i = 1; i < data.points.length; i++) {
+            const prev = data.points[i - 1].close;
+            const curr = data.points[i].close;
+            if (prev > 0) returns.push((curr - prev) / prev);
+          }
+          if (returns.length > 0) {
+            const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+            const variance = returns.reduce((acc, r) => acc + (r - mean) ** 2, 0) / (returns.length - 1 || 1);
+            const vol = Math.sqrt(variance) * Math.sqrt(252) * 100;
+            setPortfolioVolatility(vol);
+          }
+        }
+      } catch {
+        if (active) setPortfolioVolatility(null);
+      }
+    };
+    loadVol();
+    return () => {
+      active = false;
+    };
+  }, [holdings]);
+
+  const monthlyDistribution = useMemo(() => {
+    if (!dividends || dividends.length === 0 || holdings.length === 0) return 0;
+    const divMap = new Map<string, DividendRecord[]>();
+    for (const d of dividends) {
+      const t = d.ticker.toUpperCase();
+      const list = divMap.get(t) || [];
+      list.push(d);
+      divMap.set(t, list);
+    }
+
+    let totalAnnualProjected = 0;
+    for (const h of holdings) {
+      const hDivs = divMap.get(h.ticker.toUpperCase()) || [];
+      if (hDivs.length === 0) continue;
+      hDivs.sort((a, b) => b.date.localeCompare(a.date));
+      const latest = hDivs[0];
+      const annualSum = hDivs.reduce((acc, d) => acc + d.netAmount, 0);
+      const frequency = hDivs.length >= 4 ? 4 : hDivs.length >= 12 ? 12 : hDivs.length >= 2 ? 2 : 1;
+      const projectedAnnual = latest.netAmount * frequency;
+      totalAnnualProjected += Math.max(annualSum, projectedAnnual);
+    }
+    return totalAnnualProjected / 12;
+  }, [dividends, holdings]);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoadingChart(true);
+      try {
+        const data = await fetchMarketChart(selectedSymbol, chartRange);
+        if (active) setChartData(data);
+      } catch {
+        if (active) setChartData(null);
+      } finally {
+        if (active) setLoadingChart(false);
+      }
+    };
+    load();
+    return () => {
+      active = false;
+    };
+  }, [selectedSymbol, chartRange]);
+
+  const allocationData = useMemo(() => {
+    if (holdings.length === 0) return [];
+    const top = holdings.slice(0, 7).map((h, i) => ({
+      name: h.ticker,
+      value: Number(h.marketValue.toFixed(2)),
+      weight: h.weight,
+      color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length],
+    }));
+    if (holdings.length > 7) {
+      const restVal = holdings.slice(7).reduce((acc, h) => acc + h.marketValue, 0);
+      const restWeight = holdings.slice(7).reduce((acc, h) => acc + h.weight, 0);
+      top.push({
+        name: 'Other',
+        value: Number(restVal.toFixed(2)),
+        weight: restWeight,
+        color: ALLOCATION_COLORS[7],
+      });
+    }
+    return top;
+  }, [holdings]);
+
+  const sectorData = useMemo(() => {
+    if (holdings.length === 0) return [];
+    const map = new Map<string, number>();
+    let totalVal = 0;
+    for (const h of holdings) {
+      const sector = inferSectorForTicker(h.ticker, h.name);
+      const prev = map.get(sector) || 0;
+      map.set(sector, prev + h.marketValue);
+      totalVal += h.marketValue;
+    }
+    const SECTOR_COLORS = [
+      '#2563eb',
+      '#10b981',
+      '#f59e0b',
+      '#6366f1',
+      '#06b6d4',
+      '#ec4899',
+      '#84cc16',
+      '#a855f7',
+      '#f97316',
+      '#14b8a6',
+    ];
+    return Array.from(map.entries())
+      .map(([name, value], i) => ({
+        name,
+        value: Number(value.toFixed(2)),
+        weight: totalVal > 0 ? (value / totalVal) * 100 : 0,
+        color: SECTOR_COLORS[i % SECTOR_COLORS.length],
+      }))
+      .sort((a, b) => b.value - a.value);
+  }, [holdings]);
+
+  const isDayPositive = summary.dayChange >= 0;
+  const isUnrealizedPositive = summary.unrealizedPnl >= 0;
+  const isRealizedPositive = summary.realizedPnl >= 0;
+  const isChartPositive = (chartData?.change ?? 0) >= 0;
+
+  const chartSymbols = useMemo(() => {
+    const base = holdings.slice(0, 5).map((h) => ({ symbol: h.ticker, label: h.ticker }));
+    const benchmarks = [
+      { symbol: '^GSPC', label: 'S&P 500' },
+      { symbol: '^IXIC', label: 'NASDAQ' },
+    ];
+    const existing = new Set(base.map((b) => b.symbol));
+    benchmarks.forEach((bm) => {
+      if (!existing.has(bm.symbol)) base.push(bm);
+    });
+    return base;
+  }, [holdings]);
+
+  const axisColor = darkMode ? '#64748b' : '#94a3b8';
+  const gridColor = darkMode ? '#1e293b' : '#e2e8f0';
+  const strokeColor = isChartPositive ? '#10b981' : '#f43f5e';
+
+  return (
+    <div className="space-y-6">
+      {/* 4-Column Portfolio Summary Strip (Single elevation, hairline dividers) */}
+      <section
+        aria-label="Portfolio Summary"
+        className="grid grid-cols-1 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x dark:divide-slate-800 dark:border-slate-800 dark:bg-[#111722]"
+      >
+        <div className="p-5">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Portfolio Market Value
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
+            {loadingSheet ? (
+              <div className="h-8 w-36 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+            ) : (
+              formatCurrency(summary.totalValue)
+            )}
+          </div>
+          <div className="mt-2 flex items-center gap-1.5 font-mono text-xs tabular-nums">
+            <span
+              className={
+                isDayPositive
+                  ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                  : 'font-medium text-rose-600 dark:text-rose-400'
+              }
+            >
+              {isDayPositive ? '▲' : '▼'} {formatSignedCurrency(summary.dayChange)} (
+              {formatPercent(summary.dayChangePercent)})
+            </span>
+            <span className="font-sans text-slate-500 dark:text-slate-400">today</span>
+          </div>
+        </div>
+
+        <div className="border-t border-slate-200 p-5 sm:border-t-0 sm:border-l lg:border-l-0 dark:border-slate-800">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Unrealized Return
+          </div>
+          <div
+            className={`mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums ${
+              isUnrealizedPositive
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400'
+            }`}
+          >
+            {loadingSheet ? (
+              <div className="h-8 w-32 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+            ) : (
+              formatSignedCurrency(summary.unrealizedPnl)
+            )}
+          </div>
+          <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            {isUnrealizedPositive ? '▲' : '▼'} {formatPercent(summary.unrealizedPnlPercent)}
+            {' · '}Basis {formatCurrency(summary.totalCostBasis)}
+          </div>
+        </div>
+
+        <div className="border-t border-slate-200 p-5 lg:border-t-0 dark:border-slate-800">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Realized P&L (Closed)
+          </div>
+          <div
+            className={`mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums ${
+              summary.realizedPnl === 0
+                ? 'text-slate-900 dark:text-white'
+                : isRealizedPositive
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+            }`}
+          >
+            {loadingSheet ? (
+              <div className="h-8 w-28 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+            ) : (
+              formatSignedCurrency(summary.realizedPnl)
+            )}
+          </div>
+          <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+            Total fees logged: {formatCurrency(summary.totalFees)}
+          </div>
+        </div>
+
+        <div className="border-t border-slate-200 p-5 sm:border-l lg:border-t-0 lg:border-l-0 dark:border-slate-800">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Portfolio Risk (12M Volatility)
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
+            {portfolioVolatility !== null ? `${portfolioVolatility.toFixed(1)}%` : '—'}
+          </div>
+          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Annualized std dev ({holdings[0]?.ticker || 'Market'} 1Y daily)
+          </div>
+        </div>
+
+        <div className="border-t border-slate-200 p-5 lg:border-t-0 dark:border-slate-800">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Monthly Distribution
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
+            {formatCurrency(monthlyDistribution)}
+          </div>
+          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Projected monthly passive income (run-rate)
+          </div>
+        </div>
+      </section>
+
+      {/* Main Split: Real-Time Market Trends Chart (8 cols) + Allocation Breakdown (4 cols) */}
+      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800 dark:bg-[#111722]">
+          <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-slate-800">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                  Market Trends
+                </h2>
+                <span className="text-xs text-slate-400" aria-hidden="true">
+                  /
+                </span>
+                <span className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
+                  {selectedSymbol === '^GSPC'
+                    ? 'S&P 500'
+                    : selectedSymbol === '^IXIC'
+                      ? 'NASDAQ'
+                      : selectedSymbol}
+                </span>
+                {chartData?.name && (
+                  <span className="max-w-[240px] truncate text-xs text-slate-500 dark:text-slate-400">
+                    · {chartData.name}
+                  </span>
+                )}
+              </div>
+
+              {chartData ? (
+                <div className="mt-2 flex flex-wrap items-baseline gap-3">
+                  <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+                    {formatCurrency(chartData.price, chartData.currency)}
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-medium tabular-nums ${
+                      isChartPositive
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {isChartPositive ? '▲' : '▼'} {formatSignedCurrency(chartData.change, chartData.currency)} (
+                    {formatPercent(chartData.changePercent)}) · {chartRange.toUpperCase()}
+                  </span>
+                </div>
+              ) : (
+                <div className="mt-2 h-8 w-44 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+                {QUICK_RANGES.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setChartRange(r.id)}
+                    className={`rounded px-2.5 py-1 font-mono text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      chartRange === r.id
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => onInspectTicker(selectedSymbol)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                Full Chart
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Quick instrument switcher */}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {chartSymbols.map((item) => {
+              const active = selectedSymbol === item.symbol;
+              const q = quotes[item.symbol];
+              const pos = (q?.changePercent ?? 0) >= 0;
+              return (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  onClick={() => setSelectedSymbol(item.symbol)}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-blue-600 bg-blue-600/10 font-semibold text-blue-700 dark:border-blue-500 dark:bg-blue-500/15 dark:text-blue-300'
+                      : 'border-slate-200 bg-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {q && (
+                    <span
+                      className={
+                        pos
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }
+                    >
+                      {formatPercent(q.changePercent)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 h-[270px] w-full">
+            {loadingChart && !chartData ? (
+              <div className="flex h-full items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                Loading real-time market trend series...
+              </div>
+            ) : chartData && chartData.points.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="overviewTrendGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={strokeColor} stopOpacity={0.22} />
+                      <stop offset="95%" stopColor={strokeColor} stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                    tickLine={false}
+                    axisLine={false}
+                    minTickGap={34}
+                  />
+                  <YAxis
+                    domain={['auto', 'auto']}
+                    orientation="right"
+                    tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                    tickLine={false}
+                    axisLine={false}
+                    width={64}
+                    tickFormatter={(v: number | string) => `$${Number(v).toFixed(Number(v) >= 1000 ? 0 : 2)}`}
+                  />
+                  <ReferenceLine
+                    y={chartData.previousClose}
+                    stroke={axisColor}
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.6}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                      borderColor: darkMode ? '#334155' : '#e2e8f0',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                      fontFamily: 'IBM Plex Mono',
+                      color: darkMode ? '#f1f5f9' : '#0f172a',
+                    }}
+                    formatter={(val: any) => [formatCurrency(Number(val), chartData.currency), 'Close']}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="close"
+                    stroke={strokeColor}
+                    strokeWidth={2}
+                    fill="url(#overviewTrendGrad)"
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">
+                <TrendingUp className="h-6 w-6 text-slate-400" />
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  No historical candles returned for {selectedSymbol}.
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Portfolio Allocation */}
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#111722]">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Allocation
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Weight by current market value
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('holdings')}
+              className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap shrink-0"
+            >
+              View All
+            </button>
+          </div>
+
+          {allocationData.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                No open holdings yet
+              </p>
+              <p className="mt-1 max-w-[230px] text-xs text-slate-500 dark:text-slate-400">
+                Log your first buy trade to visualize real-time portfolio allocation weights.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenNewTrade()}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Log First Trade
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-1 flex-col justify-between">
+              <div className="mx-auto h-[175px] w-full max-w-[220px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={allocationData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={52}
+                      outerRadius={78}
+                      paddingAngle={2}
+                      stroke="none"
+                      isAnimationActive={false}
+                    >
+                      {allocationData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                        borderColor: darkMode ? '#334155' : '#e2e8f0',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        fontFamily: 'IBM Plex Mono',
+                        color: darkMode ? '#f1f5f9' : '#0f172a',
+                      }}
+                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+                {allocationData.map((item) => (
+                  <div key={item.name} className="flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono tabular-nums">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {formatCurrency(item.value)}
+                      </span>
+                      <span className="w-12 text-right font-medium text-slate-900 dark:text-slate-100">
+                        {item.weight.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Sector Breakdown */}
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#111722]">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Sector Breakdown
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Exposure by GICS sector
+              </p>
+            </div>
+          </div>
+
+          {sectorData.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                No sector exposure
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-1 flex-col justify-between">
+              <div className="mx-auto h-[175px] w-full max-w-[220px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={sectorData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={52}
+                      outerRadius={78}
+                      paddingAngle={2}
+                      stroke="none"
+                      isAnimationActive={false}
+                    >
+                      {sectorData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                        borderColor: darkMode ? '#334155' : '#e2e8f0',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        fontFamily: 'IBM Plex Mono',
+                        color: darkMode ? '#f1f5f9' : '#0f172a',
+                      }}
+                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 max-h-48 overflow-y-auto pr-1 dark:border-slate-800">
+                {sectorData.map((item) => (
+                  <div key={item.name} className="flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {formatCurrency(item.value)}
+                      </span>
+                      <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
+                        {item.weight.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Holdings Summary Table */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111722]">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Portfolio Holdings
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Computed from your connected Google Sheet transactions with live market pricing
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('holdings')}
+              className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              Manage Positions
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenNewTrade()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Log Trade
+            </button>
+          </div>
+        </div>
+
+        {loadingSheet ? (
+          <div className="divide-y divide-slate-100 p-5 dark:divide-slate-800">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex items-center justify-between py-3">
+                <div className="h-4 w-36 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-4 w-24 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-4 w-28 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+              </div>
+            ))}
+          </div>
+        ) : holdings.length === 0 ? (
+          <div className="px-5 py-12 text-center">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              No active stock positions found in your connected sheet
+            </p>
+            <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-500 dark:text-slate-400">
+              Record your first buy execution to populate your portfolio holdings, or switch to a Google Sheet that already contains stock transactions.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenNewTrade()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Log First Trade
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('sheet')}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                Choose Another Sheet
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+               <thead>
+                <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="px-5 py-3 font-medium">Ticker</th>
+                  <th className="px-4 py-3 text-right font-medium">Shares</th>
+                  <th className="px-4 py-3 text-right font-medium">Avg Cost</th>
+                  <th className="px-4 py-3 text-right font-medium">Last Price</th>
+                  <th className="px-4 py-3 text-right font-medium">Day Change</th>
+                  <th className="px-4 py-3 text-right font-medium">Market Value</th>
+                  <th className="px-4 py-3 text-right font-medium">Total Return</th>
+                  <th className="px-4 py-3 text-right font-medium">TTM Div Yield</th>
+                  <th className="hidden xl:table-cell px-5 py-3 text-right font-medium">Intraday</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {holdings.slice(0, 8).map((h) => {
+                  const dayPos = h.dayChange >= 0;
+                  const retPos = h.totalReturn >= 0;
+                  return (
+                    <tr
+                      key={h.ticker}
+                      onClick={() => onInspectTicker(h.ticker)}
+                      className="cursor-pointer transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-5 py-3.5">
+                        <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                          {h.ticker}
+                        </div>
+                        <div className="max-w-[180px] truncate text-xs text-slate-500 dark:text-slate-400">
+                          {h.name}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+                        {formatShares(h.shares)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                        {formatCurrency(h.avgCost, h.currency)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-white">
+                        {formatCurrency(h.currentPrice, h.currency)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums">
+                        <span
+                          className={
+                            dayPos
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {dayPos ? '▲' : '▼'} {formatPercent(h.dayChangePercent)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {formatCurrency(h.marketValue, h.currency)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums">
+                        <div
+                          className={
+                            retPos
+                              ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                              : 'font-medium text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {formatSignedCurrency(h.totalReturn, h.currency)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatPercent(h.totalReturnPercent)}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums">
+                        <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          {formatPercent(h.dividendYieldOnCost)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatCurrency(h.dividendsReceived, h.currency)} rec.
+                        </div>
+                      </td>
+                      <td className="hidden xl:table-cell px-5 py-3.5 text-right">
+                        <div className="inline-flex justify-end">
+                          <Sparkline points={h.sparkline} positive={dayPos} width={76} height={24} />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

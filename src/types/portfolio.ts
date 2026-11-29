@@ -1,0 +1,217 @@
+export type TradeType = 'BUY' | 'SELL';
+
+export type AvanzaCourtageClass = 'START' | 'MINI' | 'SMALL' | 'MEDIUM' | 'FAST_PRIS';
+
+export interface AvanzaFeeBreakdown {
+  marketLabel: string;
+  courtageClass: AvanzaCourtageClass;
+  currency: string;
+  notional: number;
+  courtageFee: number;
+  courtageRatePercent: number;
+  minCourtage: number;
+  fxFee: number;
+  fxRatePercent: number;
+  totalFee: number;
+}
+
+export interface Trade {
+  rowIndex: number; // 1-based row number in Google Sheet
+  date: string; // YYYY-MM-DD
+  ticker: string;
+  type: TradeType;
+  shares: number;
+  price: number;
+  fees: number;
+  notes: string;
+}
+
+export interface DividendRecord {
+  rowIndex: number; // 1-based row number in Dividends sheet tab
+  date: string; // YYYY-MM-DD (Payment Date)
+  recordDate: string; // YYYY-MM-DD (Record Date)
+  ticker: string;
+  amount: number; // gross dividend received in local currency
+  currency: string;
+  withholdingTax: number; // tax withheld in local currency
+  netAmount: number; // net received in local currency
+  notes: string;
+}
+
+export interface SparkPoint {
+  t: number;
+  c: number;
+}
+
+export interface MarketQuote {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  open: number;
+  dayHigh: number;
+  dayLow: number;
+  volume: number;
+  change: number;
+  changePercent: number;
+  marketTime: number;
+  marketState: string;
+  sparkline: SparkPoint[];
+}
+
+export interface ChartPoint {
+  timestamp: number;
+  isoDate: string;
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  sma50: number | null;
+  sma200: number | null;
+  rsi14: number | null;
+}
+
+export type ChartRange = '1d' | '5d' | '1mo' | '3mo' | '6mo' | '1y' | '5y';
+
+export interface MarketChartData {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  range: ChartRange;
+  latestSma50: number | null;
+  latestSma200: number | null;
+  latestRsi14: number | null;
+  points: ChartPoint[];
+}
+
+export interface TickerSearchResult {
+  symbol: string;
+  name: string;
+  exchange: string;
+  type: string;
+}
+
+export interface Holding {
+  ticker: string;
+  name: string;
+  exchange: string;
+  currency: string;
+  shares: number;
+  avgCost: number;
+  costBasis: number;
+  currentPrice: number;
+  previousClose: number;
+  marketValue: number;
+  dayChange: number;
+  dayChangePercent: number;
+  totalReturn: number;
+  totalReturnPercent: number;
+  dividendsReceived: number;
+  dividendYieldOnCost: number;
+  totalReturnWithDividends: number;
+  totalReturnWithDividendsPercent: number;
+  realizedPnl: number;
+  weight: number;
+  sparkline: SparkPoint[];
+  hasLiveQuote: boolean;
+}
+
+export interface PortfolioSummary {
+  currency: string;
+  isMultiCurrency: boolean;
+  totalValue: number;
+  totalCostBasis: number;
+  unrealizedPnl: number;
+  unrealizedPnlPercent: number;
+  totalDividends: number;
+  dividendYieldPercent: number;
+  yieldOnCostPercent: number;
+  totalReturnWithDividends: number;
+  totalReturnWithDividendsPercent: number;
+  realizedPnl: number;
+  totalFees: number;
+  dayChange: number;
+  dayChangePercent: number;
+  holdingsCount: number;
+  tradesCount: number;
+  dividendsCount: number;
+}
+
+export interface DriveSpreadsheet {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  webViewLink?: string;
+}
+
+export interface SheetTabInfo {
+  sheetId: number;
+  title: string;
+  rowCount: number;
+  columnCount: number;
+}
+
+export interface ConnectedSheet {
+  spreadsheetId: string;
+  title: string;
+  url: string;
+  tabName: string;
+  sheetId: number;
+  tabs: SheetTabInfo[];
+}
+
+export interface ColumnMapping {
+  date: number;
+  ticker: number;
+  type: number;
+  shares: number;
+  price: number;
+  fees: number;
+  notes: number;
+}
+
+export type AlertCondition = 'ABOVE' | 'BELOW' | 'PCT_MOVE';
+
+export interface PriceAlertRule {
+  id: string;
+  ticker: string; // e.g. 'NVDA' or '*' for all portfolio holdings
+  condition: AlertCondition;
+  threshold: number; // local currency price for ABOVE/BELOW, absolute % for PCT_MOVE
+  enabled: boolean;
+  createdAt: number;
+  lastTriggeredAt?: number;
+}
+
+export interface AlertEvent {
+  id: string;
+  ruleId: string;
+  ticker: string;
+  currency: string;
+  title: string;
+  message: string;
+  price: number;
+  changePercent: number;
+  triggeredAt: number;
+  read: boolean;
+  direction: 'up' | 'down';
+}
+
+export interface ConfirmDialogState {
+  title: string;
+  description: string;
+  details?: string[];
+  confirmLabel: string;
+  variant?: 'primary' | 'danger';
+  onConfirm: () => Promise<void> | void;
+}
+
+export type NavSection = 'overview' | 'holdings' | 'trends' | 'transactions' | 'dividends' | 'alerts' | 'sheet';

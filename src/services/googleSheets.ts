@@ -1,0 +1,762 @@
+import {
+  ColumnMapping,
+  DividendRecord,
+  DriveSpreadsheet,
+  SheetTabInfo,
+  Trade,
+  TradeType,
+} from '../types/portfolio';
+import { inferCurrencyFromTicker } from '../utils/avanzaFees';
+
+export class AuthExpiredError extends Error {
+  constructor(message = 'Your Google session expired. Please sign in again to continue.') {
+    super(message);
+    this.name = 'AuthExpiredError';
+  }
+}
+
+export const DEFAULT_HEADERS = ['Date', 'Ticker', 'Type', 'Shares', 'Price', 'Fees', 'Notes'];
+export const DIVIDEND_TAB_NAME = 'Dividends';
+export const DIVIDEND_HEADERS = [
+  'Date',
+  'RecordDate',
+  'Ticker',
+  'Amount',
+  'Currency',
+  'WithholdingTax',
+  'NetAmount',
+  'Notes',
+];
+
+export const DEFAULT_COLUMN_MAP: ColumnMapping = {
+  date: 0,
+  ticker: 1,
+  type: 2,
+  shares: 3,
+  price: 4,
+  fees: 5,
+  notes: 6,
+};
+
+export function parseSpreadsheetId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch?.[1]) return urlMatch[1];
+
+  if (/^[a-zA-Z0-9-_]{15,120}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function escapeTabName(tabName: string): string {
+  return `'${tabName.replace(/'/g, "''")}'`;
+}
+
+async function googleFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+
+  if (res.status === 401) {
+    throw new AuthExpiredError();
+  }
+
+  if (!res.ok) {
+    let detail = `Google API error (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.error?.message) {
+        detail = errJson.error.message;
+      }
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(detail);
+  }
+
+  return (await res.json()) as T;
+}
+
+export async function listDriveSpreadsheets(
+  accessToken: string,
+  searchQuery = ''
+): Promise<DriveSpreadsheet[]> {
+  const escapedSearch = searchQuery.trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const qParts = ["mimeType='application/vnd.google-apps.spreadsheet'", 'trashed=false'];
+  if (escapedSearch) {
+    qParts.push(`name contains '${escapedSearch}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: qParts.join(' and '),
+    orderBy: 'modifiedTime desc',
+    pageSize: '30',
+    fields: 'files(id,name,modifiedTime,webViewLink)',
+  });
+
+  const data = await googleFetch<{ files?: DriveSpreadsheet[] }>(
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    accessToken
+  );
+
+  return data.files || [];
+}
+
+export async function getSpreadsheetMetadata(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{
+  spreadsheetId: string;
+  title: string;
+  url: string;
+  tabs: SheetTabInfo[];
+}> {
+  const params = new URLSearchParams({
+    fields:
+      'spreadsheetId,spreadsheetUrl,properties.title,sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))',
+  });
+
+  const data = await googleFetch<any>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?${params.toString()}`,
+    accessToken
+  );
+
+  const tabs: SheetTabInfo[] = Array.isArray(data.sheets)
+    ? data.sheets.map((s: any) => ({
+        sheetId: Number(s.properties?.sheetId ?? 0),
+        title: String(s.properties?.title || 'Sheet1'),
+        rowCount: Number(s.properties?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(s.properties?.gridProperties?.columnCount ?? 26),
+      }))
+    : [];
+
+  return {
+    spreadsheetId: data.spreadsheetId || spreadsheetId,
+    title: data.properties?.title || 'Untitled Spreadsheet',
+    url: data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`,
+    tabs,
+  };
+}
+
+export async function createPortfolioSpreadsheet(
+  accessToken: string,
+  title: string,
+  requestedTabName = 'Trades'
+): Promise<{
+  spreadsheetId: string;
+  title: string;
+  url: string;
+  tabName: string;
+  sheetId: number;
+  tabs: SheetTabInfo[];
+}> {
+  const cleanTitle = title.trim() || 'Meridian Stock Portfolio';
+  const cleanTab = requestedTabName.trim() || 'Trades';
+
+  const created = await googleFetch<any>('https://sheets.googleapis.com/v4/spreadsheets', accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      properties: { title: cleanTitle },
+      sheets: [
+        {
+          properties: {
+            title: cleanTab,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: DIVIDEND_TAB_NAME,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+      ],
+    }),
+  });
+
+  const spreadsheetId = String(created.spreadsheetId);
+  const firstSheet = created.sheets?.[0]?.properties;
+  const secondSheet = created.sheets?.[1]?.properties;
+  const tabName = String(firstSheet?.title || cleanTab);
+  const sheetId = Number(firstSheet?.sheetId ?? 0);
+  const dividendSheetId = Number(secondSheet?.sheetId ?? 1);
+
+  await initializeTabHeaders(accessToken, spreadsheetId, tabName);
+  await initializeDividendHeaders(accessToken, spreadsheetId, DIVIDEND_TAB_NAME);
+
+  // Apply clean bold header styling so both Trades and Dividends tabs are immediately readable
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: DEFAULT_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.94, green: 0.96, blue: 0.98 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: dividendSheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: DIVIDEND_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.94, green: 0.98, blue: 0.95 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+          ],
+        }),
+      }
+    );
+  } catch {
+    // Non-fatal: headers are already written even if optional formatting fails
+  }
+
+  return {
+    spreadsheetId,
+    title: String(created.properties?.title || cleanTitle),
+    url: String(created.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`),
+    tabName,
+    sheetId,
+    tabs: [
+      {
+        sheetId,
+        title: tabName,
+        rowCount: Number(firstSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(firstSheet?.gridProperties?.columnCount ?? 26),
+      },
+      {
+        sheetId: dividendSheetId,
+        title: DIVIDEND_TAB_NAME,
+        rowCount: Number(secondSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(secondSheet?.gridProperties?.columnCount ?? 26),
+      },
+    ],
+  };
+}
+
+export async function initializeDividendHeaders(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName = DIVIDEND_TAB_NAME
+): Promise<void> {
+  const range = `${escapeTabName(tabName)}!A1:G1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [DIVIDEND_HEADERS],
+      }),
+    }
+  );
+}
+
+export async function ensureDividendsTab(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTabs: SheetTabInfo[]
+): Promise<{ tab: SheetTabInfo; created: boolean }> {
+  const existing = existingTabs.find((t) => /dividend/i.test(t.title));
+  if (existing) {
+    return { tab: existing, created: false };
+  }
+
+  const res = await googleFetch<any>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: DIVIDEND_TAB_NAME,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const props = res?.replies?.[0]?.addSheet?.properties;
+  const newTab: SheetTabInfo = {
+    sheetId: Number(props?.sheetId ?? 0),
+    title: String(props?.title || DIVIDEND_TAB_NAME),
+    rowCount: Number(props?.gridProperties?.rowCount ?? 1000),
+    columnCount: Number(props?.gridProperties?.columnCount ?? 26),
+  };
+
+  await initializeDividendHeaders(accessToken, spreadsheetId, newTab.title);
+
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId: newTab.sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: DIVIDEND_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.94, green: 0.98, blue: 0.95 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+          ],
+        }),
+      }
+    );
+  } catch {
+    // optional formatting
+  }
+
+  return { tab: newTab, created: true };
+}
+
+export async function initializeTabHeaders(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string
+): Promise<void> {
+  const range = `${escapeTabName(tabName)}!A1:G1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [DEFAULT_HEADERS],
+      }),
+    }
+  );
+}
+
+function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; hasRecognizedHeaders: boolean } {
+  const normalized = headerRow.map((h) => String(h || '').trim().toLowerCase());
+
+  const findCol = (patterns: string[]): number =>
+    normalized.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+
+  const date = findCol(['date', 'trade date', 'executed', 'time']);
+  const ticker = findCol(['ticker', 'symbol', 'stock', 'asset']);
+  const type = findCol(['type', 'action', 'side', 'buy/sell', 'direction']);
+  const shares = findCol(['shares', 'quantity', 'qty', 'units', 'amount']);
+  const price = findCol(['price', 'unit price', 'cost', 'exec price', 'fill']);
+  const fees = findCol(['fees', 'fee', 'commission', 'brokerage']);
+  const notes = findCol(['notes', 'note', 'memo', 'comment', 'description']);
+
+  const matchedCoreCount = [ticker, shares, price].filter((idx) => idx !== -1).length;
+  if (matchedCoreCount >= 2) {
+    return {
+      hasRecognizedHeaders: true,
+      mapping: {
+        date: date !== -1 ? date : 0,
+        ticker: ticker !== -1 ? ticker : 1,
+        type: type !== -1 ? type : 2,
+        shares: shares !== -1 ? shares : 3,
+        price: price !== -1 ? price : 4,
+        fees: fees !== -1 ? fees : 5,
+        notes: notes !== -1 ? notes : 6,
+      },
+    };
+  }
+
+  return {
+    hasRecognizedHeaders: false,
+    mapping: { ...DEFAULT_COLUMN_MAP },
+  };
+}
+
+function parseNumericCell(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const cleaned = String(raw ?? '')
+    .replace(/[$,%\s,]/g, '')
+    .trim();
+  const parsed = Number.parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function normalizeTradeType(raw: unknown, shares: number): TradeType {
+  const s = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if (s.startsWith('S') || s.includes('SELL') || shares < 0) {
+    return 'SELL';
+  }
+  return 'BUY';
+}
+
+function normalizeDateString(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return new Date().toISOString().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return s;
+}
+
+export async function readTradesFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string
+): Promise<{
+  trades: Trade[];
+  headers: string[];
+  isEmpty: boolean;
+  hasRecognizedHeaders: boolean;
+  columnMap: ColumnMapping;
+}> {
+  const range = `${escapeTabName(tabName)}!A1:M2000`;
+  const data = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const rows = data.values || [];
+  if (rows.length === 0) {
+    return {
+      trades: [],
+      headers: [],
+      isEmpty: true,
+      hasRecognizedHeaders: false,
+      columnMap: { ...DEFAULT_COLUMN_MAP },
+    };
+  }
+
+  const headerRow = rows[0] || [];
+  const { mapping, hasRecognizedHeaders } = detectColumnMapping(headerRow);
+  const startRowIdx = hasRecognizedHeaders ? 1 : 0;
+
+  const trades: Trade[] = [];
+  for (let i = startRowIdx; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
+
+    const ticker = String(row[mapping.ticker] ?? '')
+      .trim()
+      .toUpperCase();
+    const rawShares = parseNumericCell(row[mapping.shares]);
+    const shares = Math.abs(rawShares);
+    const price = Math.abs(parseNumericCell(row[mapping.price]));
+
+    // Skip rows that are not valid stock transactions
+    if (!ticker || !/^[A-Z0-9.^=-]{1,16}$/.test(ticker) || shares <= 0) {
+      continue;
+    }
+
+    const type = normalizeTradeType(row[mapping.type], rawShares);
+    const fees = Math.abs(parseNumericCell(row[mapping.fees]));
+    const date = normalizeDateString(row[mapping.date]);
+    const notes = String(row[mapping.notes] ?? '').trim();
+
+    trades.push({
+      rowIndex: i + 1, // 1-based sheet row number
+      date,
+      ticker,
+      type,
+      shares,
+      price,
+      fees,
+      notes,
+    });
+  }
+
+  return {
+    trades,
+    headers: headerRow.map((h) => String(h ?? '')),
+    isEmpty: false,
+    hasRecognizedHeaders,
+    columnMap: mapping,
+  };
+}
+
+function buildRowValues(trade: Omit<Trade, 'rowIndex'>, columnMap: ColumnMapping): (string | number)[] {
+  const maxIdx = Math.max(
+    columnMap.date,
+    columnMap.ticker,
+    columnMap.type,
+    columnMap.shares,
+    columnMap.price,
+    columnMap.fees,
+    columnMap.notes
+  );
+  const row: (string | number)[] = new Array(maxIdx + 1).fill('');
+  row[columnMap.date] = trade.date;
+  row[columnMap.ticker] = trade.ticker.trim().toUpperCase();
+  row[columnMap.type] = trade.type;
+  row[columnMap.shares] = trade.shares;
+  row[columnMap.price] = trade.price;
+  row[columnMap.fees] = trade.fees;
+  row[columnMap.notes] = trade.notes;
+  return row;
+}
+
+function colIndexToLetter(index: number): string {
+  let n = index + 1;
+  let result = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result;
+}
+
+export async function appendTradeToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  trade: Omit<Trade, 'rowIndex'>,
+  columnMap: ColumnMapping = DEFAULT_COLUMN_MAP
+): Promise<void> {
+  const rowValues = buildRowValues(trade, columnMap);
+  const lastCol = colIndexToLetter(rowValues.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: [rowValues],
+      }),
+    }
+  );
+}
+
+export async function updateTradeInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  trade: Trade,
+  columnMap: ColumnMapping = DEFAULT_COLUMN_MAP
+): Promise<void> {
+  const rowValues = buildRowValues(trade, columnMap);
+  const lastCol = colIndexToLetter(rowValues.length - 1);
+  const range = `${escapeTabName(tabName)}!A${trade.rowIndex}:${lastCol}${trade.rowIndex}`;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [rowValues],
+      }),
+    }
+  );
+}
+
+export async function deleteTradeFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetId: number,
+  rowIndex: number
+): Promise<void> {
+  // Google Sheets batchUpdate deleteDimension uses 0-based inclusive startIndex and exclusive endIndex
+  const zeroBasedRow = rowIndex - 1;
+  if (zeroBasedRow < 0) return;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: 'ROWS',
+                startIndex: zeroBasedRow,
+                endIndex: zeroBasedRow + 1,
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+}
+
+export async function readDividendsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabs: SheetTabInfo[]
+): Promise<{ dividends: DividendRecord[]; dividendTab: SheetTabInfo | null }> {
+  const dividendTab = tabs.find((t) => /dividend/i.test(t.title)) || null;
+  if (!dividendTab) {
+    return { dividends: [], dividendTab: null };
+  }
+
+  const range = `${escapeTabName(dividendTab.title)}!A1:H2000`;
+  const data = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const rows = data.values || [];
+  if (rows.length === 0) {
+    return { dividends: [], dividendTab };
+  }
+
+  const headerRow = rows[0].map((h) => String(h || '').trim().toLowerCase());
+  const hasHeader = headerRow.some(
+    (h) => h.includes('ticker') || h.includes('symbol') || h.includes('amount') || h.includes('dividend')
+  );
+  const startIdx = hasHeader ? 1 : 0;
+
+  const findCol = (patterns: string[], fallback: number): number => {
+    const found = headerRow.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+    return found !== -1 ? found : fallback;
+  };
+
+  const colDate = hasHeader ? findCol(['date', 'pay'], 0) : 0;
+  const colRecordDate = hasHeader ? findCol(['record', 'ex-div', 'exdate'], 1) : 1;
+  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'stock'], 2) : 2;
+  const colAmount = hasHeader ? findCol(['amount', 'gross', 'dividend'], 3) : 3;
+  const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
+  const colTax = hasHeader ? findCol(['tax', 'withholding'], 5) : 5;
+  const colNet = hasHeader ? findCol(['net'], 6) : 6;
+  const colNotes = hasHeader ? findCol(['note', 'memo', 'comment'], 7) : 7;
+
+  const dividends: DividendRecord[] = [];
+  for (let i = startIdx; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
+
+    const ticker = String(row[colTicker] ?? '')
+      .trim()
+      .toUpperCase();
+    const amount = Math.abs(parseNumericCell(row[colAmount]));
+    if (!ticker || !/^[A-Z0-9.^=-]{1,16}$/.test(ticker) || amount <= 0) {
+      continue;
+    }
+
+    const currency = inferCurrencyFromTicker(
+      ticker,
+      String(row[colCurrency] ?? '').trim() || undefined
+    );
+    const withholdingTax = Math.abs(parseNumericCell(row[colTax]));
+    const parsedNet = Math.abs(parseNumericCell(row[colNet]));
+    const netAmount = parsedNet > 0 ? parsedNet : Math.max(0, Number((amount - withholdingTax).toFixed(2)));
+    const date = normalizeDateString(row[colDate]);
+    const recordDate = normalizeDateString(row[colRecordDate]) || date;
+    const notes = String(row[colNotes] ?? '').trim();
+
+    dividends.push({
+      rowIndex: i + 1,
+      date,
+      recordDate,
+      ticker,
+      amount,
+      currency,
+      withholdingTax,
+      netAmount,
+      notes,
+    });
+  }
+
+  return { dividends, dividendTab };
+}
+
+export async function appendDividendToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  dividend: Omit<DividendRecord, 'rowIndex'>
+): Promise<void> {
+  const range = `${escapeTabName(tabName)}!A:H`;
+  const rowValues = [
+    dividend.date,
+    dividend.recordDate || dividend.date,
+    dividend.ticker.trim().toUpperCase(),
+    dividend.amount,
+    dividend.currency.toUpperCase(),
+    dividend.withholdingTax,
+    dividend.netAmount,
+    dividend.notes,
+  ];
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: [rowValues],
+      }),
+    }
+  );
+}
+
+export async function deleteDividendFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetId: number,
+  rowIndex: number
+): Promise<void> {
+  await deleteTradeFromSheet(accessToken, spreadsheetId, sheetId, rowIndex);
+}

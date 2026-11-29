@@ -1,0 +1,601 @@
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+interface QuoteCacheEntry {
+  data: MarketQuoteResponse;
+  expiresAt: number;
+}
+
+interface ChartCacheEntry {
+  data: MarketChartResponse;
+  expiresAt: number;
+}
+
+interface FxCacheEntry {
+  rateToSek: number;
+  expiresAt: number;
+}
+
+interface SparkPoint {
+  t: number;
+  c: number;
+}
+
+interface MarketQuoteResponse {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  open: number;
+  dayHigh: number;
+  dayLow: number;
+  volume: number;
+  change: number;
+  changePercent: number;
+  marketTime: number;
+  marketState: string;
+  sparkline: SparkPoint[];
+}
+
+interface ChartPoint {
+  timestamp: number;
+  isoDate: string;
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  sma50: number | null;
+  sma200: number | null;
+  rsi14: number | null;
+}
+
+interface MarketChartResponse {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  range: string;
+  latestSma50: number | null;
+  latestSma200: number | null;
+  latestRsi14: number | null;
+  points: ChartPoint[];
+}
+
+const quoteCache = new Map<string, QuoteCacheEntry>();
+const chartCache = new Map<string, ChartCacheEntry>();
+const fxCache = new Map<string, FxCacheEntry>();
+
+const SYMBOL_REGEX = /^[A-Za-z0-9.^=-]{1,16}$/;
+const CURRENCY_REGEX = /^[A-Z]{3}$/;
+
+interface RangeFetchConfig {
+  fetchRange: string;
+  interval: string;
+  windowMs: number;
+}
+
+const RANGE_CONFIGS: Record<string, RangeFetchConfig> = {
+  '1d': { fetchRange: '5d', interval: '5m', windowMs: 24 * 60 * 60 * 1000 },
+  '5d': { fetchRange: '1mo', interval: '15m', windowMs: 6 * 24 * 60 * 60 * 1000 },
+  '1mo': { fetchRange: '2y', interval: '1d', windowMs: 32 * 24 * 60 * 60 * 1000 },
+  '3mo': { fetchRange: '2y', interval: '1d', windowMs: 93 * 24 * 60 * 60 * 1000 },
+  '6mo': { fetchRange: '2y', interval: '1d', windowMs: 186 * 24 * 60 * 60 * 1000 },
+  '1y': { fetchRange: '2y', interval: '1d', windowMs: 368 * 24 * 60 * 60 * 1000 },
+  '5y': { fetchRange: '5y', interval: '1d', windowMs: 5 * 366 * 24 * 60 * 60 * 1000 },
+};
+
+const YAHOO_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  Accept: 'application/json',
+};
+
+function sanitizeSymbol(raw: string): string | null {
+  const trimmed = raw.trim().toUpperCase();
+  if (!SYMBOL_REGEX.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeCurrency(raw: unknown): string {
+  const s = String(raw || 'USD').trim();
+  if (s === 'GBp') return 'GBP';
+  return s.toUpperCase() || 'USD';
+}
+
+function formatChartDate(unixSec: number, range: string): string {
+  const d = new Date(unixSec * 1000);
+  if (range === '1d') {
+    return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  if (range === '5d') {
+    return d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+  if (range === '5y') {
+    return d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+  }
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function computeTechnicalIndicators(closes: number[]): {
+  sma50: Array<number | null>;
+  sma200: Array<number | null>;
+  rsi14: Array<number | null>;
+} {
+  const n = closes.length;
+  const sma50: Array<number | null> = new Array(n).fill(null);
+  const sma200: Array<number | null> = new Array(n).fill(null);
+  const rsi14: Array<number | null> = new Array(n).fill(null);
+
+  let sum50 = 0;
+  let sum200 = 0;
+
+  for (let i = 0; i < n; i++) {
+    sum50 += closes[i];
+    if (i >= 50) sum50 -= closes[i - 50];
+    if (i >= 49) sma50[i] = Number((sum50 / 50).toFixed(4));
+
+    sum200 += closes[i];
+    if (i >= 200) sum200 -= closes[i - 200];
+    if (i >= 199) sma200[i] = Number((sum200 / 200).toFixed(4));
+  }
+
+  // Standard 14-period Wilder's RSI
+  const period = 14;
+  if (n > period) {
+    let gainSum = 0;
+    let lossSum = 0;
+
+    for (let i = 1; i <= period; i++) {
+      const diff = closes[i] - closes[i - 1];
+      if (diff >= 0) gainSum += diff;
+      else lossSum += Math.abs(diff);
+    }
+
+    let avgGain = gainSum / period;
+    let avgLoss = lossSum / period;
+
+    rsi14[period] =
+      avgLoss === 0
+        ? 100
+        : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+
+    for (let i = period + 1; i < n; i++) {
+      const diff = closes[i] - closes[i - 1];
+      const gain = diff > 0 ? diff : 0;
+      const loss = diff < 0 ? Math.abs(diff) : 0;
+      avgGain = (avgGain * (period - 1) + gain) / period;
+      avgLoss = (avgLoss * (period - 1) + loss) / period;
+      rsi14[i] =
+        avgLoss === 0
+          ? 100
+          : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+    }
+  }
+
+  return { sma50, sma200, rsi14 };
+}
+
+async function fetchYahooQuote(symbol: string): Promise<MarketQuoteResponse | null> {
+  const now = Date.now();
+  const cached = quoteCache.get(symbol);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+
+  const encoded = encodeURIComponent(symbol);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m&includePrePost=false`;
+
+  try {
+    const res = await fetch(url, { headers: YAHOO_HEADERS });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const result = json?.chart?.result?.[0];
+    if (!result || !result.meta) return null;
+
+    const meta = result.meta;
+    const isPence = meta.currency === 'GBp';
+    const scale = isPence ? 0.01 : 1;
+
+    const timestamps: number[] = result.timestamp || [];
+    const quoteObj = result.indicators?.quote?.[0] || {};
+    const closes: Array<number | null> = quoteObj.close || [];
+    const opens: Array<number | null> = quoteObj.open || [];
+    const highs: Array<number | null> = quoteObj.high || [];
+    const lows: Array<number | null> = quoteObj.low || [];
+    const volumes: Array<number | null> = quoteObj.volume || [];
+
+    const validPoints: SparkPoint[] = [];
+    for (let i = 0; i < timestamps.length; i++) {
+      const c = closes[i];
+      if (typeof c === 'number' && Number.isFinite(c)) {
+        validPoints.push({ t: timestamps[i], c: Number((c * scale).toFixed(4)) });
+      }
+    }
+
+    let sparkline = validPoints;
+    if (validPoints.length > 28) {
+      const step = validPoints.length / 28;
+      sparkline = [];
+      for (let i = 0; i < 28; i++) {
+        sparkline.push(validPoints[Math.floor(i * step)]);
+      }
+      if (sparkline[sparkline.length - 1]?.t !== validPoints[validPoints.length - 1]?.t) {
+        sparkline.push(validPoints[validPoints.length - 1]);
+      }
+    }
+
+    const rawPrice =
+      typeof meta.regularMarketPrice === 'number'
+        ? meta.regularMarketPrice * scale
+        : validPoints.length > 0
+          ? validPoints[validPoints.length - 1].c
+          : 0;
+    const rawPrevClose =
+      typeof meta.chartPreviousClose === 'number'
+        ? meta.chartPreviousClose * scale
+        : typeof meta.previousClose === 'number'
+          ? meta.previousClose * scale
+          : rawPrice;
+
+    const change = rawPrice - rawPrevClose;
+    const changePercent = rawPrevClose > 0 ? (change / rawPrevClose) * 100 : 0;
+
+    const validHighs = highs
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      .map((v) => v * scale);
+    const validLows = lows
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      .map((v) => v * scale);
+    const validOpens = opens
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      .map((v) => v * scale);
+    const totalVol = volumes.reduce<number>(
+      (acc, v) => (typeof v === 'number' && Number.isFinite(v) ? acc + v : acc),
+      0
+    );
+
+    const data: MarketQuoteResponse = {
+      symbol: meta.symbol || symbol,
+      name: meta.longName || meta.shortName || symbol,
+      currency: normalizeCurrency(meta.currency),
+      exchange: meta.fullExchangeName || meta.exchangeName || '',
+      price: Number(rawPrice.toFixed(4)),
+      previousClose: Number(rawPrevClose.toFixed(4)),
+      open:
+        typeof meta.regularMarketOpen === 'number'
+          ? Number((meta.regularMarketOpen * scale).toFixed(4))
+          : validOpens[0] ?? rawPrice,
+      dayHigh:
+        typeof meta.regularMarketDayHigh === 'number'
+          ? Number((meta.regularMarketDayHigh * scale).toFixed(4))
+          : validHighs.length > 0
+            ? Math.max(...validHighs)
+            : rawPrice,
+      dayLow:
+        typeof meta.regularMarketDayLow === 'number'
+          ? Number((meta.regularMarketDayLow * scale).toFixed(4))
+          : validLows.length > 0
+            ? Math.min(...validLows)
+            : rawPrice,
+      volume: typeof meta.regularMarketVolume === 'number' ? meta.regularMarketVolume : totalVol,
+      change: Number(change.toFixed(4)),
+      changePercent: Number(changePercent.toFixed(3)),
+      marketTime: typeof meta.regularMarketTime === 'number' ? meta.regularMarketTime * 1000 : now,
+      marketState: meta.marketState || 'REGULAR',
+      sparkline,
+    };
+
+    quoteCache.set(symbol, { data, expiresAt: now + 8000 });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYahooChart(symbol: string, range: string): Promise<MarketChartResponse | null> {
+  const cfg = RANGE_CONFIGS[range] || RANGE_CONFIGS['1mo'];
+  const cacheKey = `${symbol}:${range}`;
+  const now = Date.now();
+  const cached = chartCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+
+  const encoded = encodeURIComponent(symbol);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=${cfg.fetchRange}&interval=${cfg.interval}&includePrePost=false`;
+
+  try {
+    const res = await fetch(url, { headers: YAHOO_HEADERS });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const result = json?.chart?.result?.[0];
+    if (!result || !result.meta) return null;
+
+    const meta = result.meta;
+    const isPence = meta.currency === 'GBp';
+    const scale = isPence ? 0.01 : 1;
+
+    const timestamps: number[] = result.timestamp || [];
+    const quoteObj = result.indicators?.quote?.[0] || {};
+    const opens: Array<number | null> = quoteObj.open || [];
+    const highs: Array<number | null> = quoteObj.high || [];
+    const lows: Array<number | null> = quoteObj.low || [];
+    const closes: Array<number | null> = quoteObj.close || [];
+    const volumes: Array<number | null> = quoteObj.volume || [];
+
+    const allRaw: Array<{
+      timestamp: number;
+      isoDate: string;
+      date: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }> = [];
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const c = closes[i];
+      if (typeof c !== 'number' || !Number.isFinite(c)) continue;
+      const scaledClose = c * scale;
+      const o = typeof opens[i] === 'number' && Number.isFinite(opens[i]!) ? opens[i]! * scale : scaledClose;
+      const h = typeof highs[i] === 'number' && Number.isFinite(highs[i]!) ? highs[i]! * scale : scaledClose;
+      const l = typeof lows[i] === 'number' && Number.isFinite(lows[i]!) ? lows[i]! * scale : scaledClose;
+      const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]!) ? volumes[i]! : 0;
+      const tsMs = timestamps[i] * 1000;
+
+      allRaw.push({
+        timestamp: tsMs,
+        isoDate: new Date(tsMs).toISOString().slice(0, 10),
+        date: formatChartDate(timestamps[i], range),
+        open: Number(o.toFixed(4)),
+        high: Number(h.toFixed(4)),
+        low: Number(l.toFixed(4)),
+        close: Number(scaledClose.toFixed(4)),
+        volume: Math.round(v),
+      });
+    }
+
+    // Compute true SMA50, SMA200, and RSI14 across full lookback history before slicing
+    const { sma50, sma200, rsi14 } = computeTechnicalIndicators(allRaw.map((p) => p.close));
+
+    const enrichedAll: ChartPoint[] = allRaw.map((p, idx) => ({
+      ...p,
+      sma50: sma50[idx],
+      sma200: sma200[idx],
+      rsi14: rsi14[idx],
+    }));
+
+    // Slice to requested display range while keeping indicators populated from bar 0
+    let points = enrichedAll;
+    if (enrichedAll.length > 0) {
+      const latestTs = enrichedAll[enrichedAll.length - 1].timestamp;
+      if (range === '1d') {
+        const latestDay = enrichedAll[enrichedAll.length - 1].isoDate;
+        const dayPoints = enrichedAll.filter((p) => p.isoDate === latestDay);
+        points = dayPoints.length >= 2 ? dayPoints : enrichedAll.slice(-40);
+      } else {
+        const cutoff = latestTs - cfg.windowMs;
+        const sliced = enrichedAll.filter((p) => p.timestamp >= cutoff);
+        points = sliced.length >= 2 ? sliced : enrichedAll;
+      }
+    }
+
+    const latestPoint = points[points.length - 1];
+    const price =
+      typeof meta.regularMarketPrice === 'number'
+        ? Number((meta.regularMarketPrice * scale).toFixed(4))
+        : latestPoint?.close ?? 0;
+
+    const baseClose =
+      range === '1d'
+        ? typeof meta.chartPreviousClose === 'number' && points[0]
+          ? points[0].open || points[0].close
+          : points[0]?.close ?? price
+        : points[0]?.close ?? price;
+
+    const change = price - baseClose;
+    const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
+
+    const data: MarketChartResponse = {
+      symbol: meta.symbol || symbol,
+      name: meta.longName || meta.shortName || symbol,
+      currency: normalizeCurrency(meta.currency),
+      exchange: meta.fullExchangeName || meta.exchangeName || '',
+      price,
+      previousClose: Number(baseClose.toFixed(4)),
+      change: Number(change.toFixed(4)),
+      changePercent: Number(changePercent.toFixed(3)),
+      range,
+      latestSma50: latestPoint?.sma50 ?? null,
+      latestSma200: latestPoint?.sma200 ?? null,
+      latestRsi14: latestPoint?.rsi14 ?? null,
+      points,
+    };
+
+    chartCache.set(cacheKey, { data, expiresAt: now + 15000 });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRateToSek(currency: string): Promise<number | null> {
+  if (currency === 'SEK') return 1;
+  const now = Date.now();
+  const cached = fxCache.get(currency);
+  if (cached && cached.expiresAt > now) {
+    return cached.rateToSek;
+  }
+
+  const pair = `${currency}SEK=X`;
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair)}?range=1d&interval=1d`;
+    const res = await fetch(url, { headers: YAHOO_HEADERS });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const price = json?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    if (typeof price === 'number' && Number.isFinite(price) && price > 0) {
+      fxCache.set(currency, { rateToSek: price, expiresAt: now + 60000 });
+      return price;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function createServer() {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, timestamp: Date.now() });
+  });
+
+  app.get('/api/market/quotes', async (req, res) => {
+    const raw = String(req.query.symbols || '');
+    const parts = raw
+      .split(',')
+      .map(sanitizeSymbol)
+      .filter((s): s is string => Boolean(s));
+
+    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 40);
+    if (uniqueSymbols.length === 0) {
+      res.status(400).json({ error: 'Provide at least one valid ticker symbol.' });
+      return;
+    }
+
+    const settled = await Promise.all(uniqueSymbols.map((sym) => fetchYahooQuote(sym)));
+    const quotes: Record<string, MarketQuoteResponse> = {};
+    const failed: string[] = [];
+
+    uniqueSymbols.forEach((sym, idx) => {
+      const q = settled[idx];
+      if (q) {
+        quotes[sym] = q;
+      } else {
+        failed.push(sym);
+      }
+    });
+
+    res.json({ quotes, failed, fetchedAt: Date.now() });
+  });
+
+  app.get('/api/market/fx', async (req, res) => {
+    const raw = String(req.query.currencies || 'USD,EUR,GBP,NOK,DKK,CAD,CHF');
+    const currencies = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => CURRENCY_REGEX.test(c))
+      )
+    ).slice(0, 15);
+
+    const ratesToSek: Record<string, number> = { SEK: 1 };
+    const settled = await Promise.all(currencies.map((c) => fetchRateToSek(c)));
+    currencies.forEach((c, idx) => {
+      const rate = settled[idx];
+      if (rate) ratesToSek[c] = rate;
+    });
+
+    res.json({ base: 'SEK', ratesToSek, fetchedAt: Date.now() });
+  });
+
+  app.get('/api/market/chart/:symbol', async (req, res) => {
+    const symbol = sanitizeSymbol(req.params.symbol || '');
+    if (!symbol) {
+      res.status(400).json({ error: 'Invalid ticker symbol.' });
+      return;
+    }
+
+    const rawRange = String(req.query.range || '1mo').toLowerCase();
+    const range = RANGE_CONFIGS[rawRange] ? rawRange : '1mo';
+
+    const chart = await fetchYahooChart(symbol, range);
+    if (!chart) {
+      res.status(404).json({ error: `Unable to load market chart for ${symbol}.` });
+      return;
+    }
+
+    res.json(chart);
+  });
+
+  app.get('/api/market/search', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (!q || q.length > 60) {
+      res.json({ results: [] });
+      return;
+    }
+
+    try {
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0&enableFuzzyQuery=false`;
+      const response = await fetch(url, { headers: YAHOO_HEADERS });
+      if (!response.ok) {
+        res.json({ results: [] });
+        return;
+      }
+      const json = (await response.json()) as any;
+      const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
+      const results = quotes
+        .filter((item: any) => item?.symbol && ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'MUTUALFUND'].includes(item.quoteType))
+        .slice(0, 8)
+        .map((item: any) => ({
+          symbol: String(item.symbol),
+          name: String(item.longname || item.shortname || item.symbol),
+          exchange: String(item.exchDisp || item.exchange || ''),
+          type: String(item.quoteType || 'EQUITY'),
+        }));
+
+      res.json({ results });
+    } catch {
+      res.json({ results: [] });
+    }
+  });
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Meridian server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start Meridian server:', err);
+  process.exit(1);
+});

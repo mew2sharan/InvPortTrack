@@ -1,0 +1,1345 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  ArrowLeftRight,
+  Bell,
+  Briefcase,
+  DollarSign,
+  FilePlus2,
+  FileSpreadsheet,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Plus,
+  RefreshCw,
+  Sun,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import {
+  AlertEvent,
+  AvanzaCourtageClass,
+  ColumnMapping,
+  ConfirmDialogState,
+  ConnectedSheet,
+  DividendRecord,
+  MarketQuote,
+  NavSection,
+  PriceAlertRule,
+  SheetTabInfo,
+  Trade,
+} from './types/portfolio';
+import { clearAccessToken, googleSignIn, initAuth, logout } from './services/auth';
+import {
+  DEFAULT_COLUMN_MAP,
+  DEFAULT_HEADERS,
+  DIVIDEND_TAB_NAME,
+  appendDividendToSheet,
+  appendTradeToSheet,
+  createPortfolioSpreadsheet,
+  deleteDividendFromSheet,
+  deleteTradeFromSheet,
+  ensureDividendsTab,
+  getSpreadsheetMetadata,
+  readDividendsFromSheet,
+  readTradesFromSheet,
+  updateTradeInSheet,
+} from './services/googleSheets';
+import { fetchMarketQuotes } from './services/marketApi';
+import {
+  BrowserNotificationPermission,
+  getNotificationPermission,
+  playAlertChime,
+  requestNotificationPermission,
+  sendBrowserNotification,
+} from './services/notifications';
+import {
+  computePortfolio,
+  formatCurrency,
+  formatPercent,
+  formatTimeShort,
+} from './utils/portfolioMath';
+import { AuthGateway } from './components/AuthGateway';
+import { ConfirmModal } from './components/ConfirmModal';
+import { SheetSelectorView } from './components/SheetSelectorView';
+import { OverviewSection } from './components/OverviewSection';
+import { HoldingsView } from './components/HoldingsView';
+import { MarketTrendsView } from './components/MarketTrendsView';
+import { TransactionsView } from './components/TransactionsView';
+import { DividendHistoryView } from './components/DividendHistoryView';
+import { AlertsView } from './components/AlertsView';
+import { TradeModal } from './components/TradeModal';
+import { CreateSheetModal } from './components/CreateSheetModal';
+
+const BENCHMARK_SYMBOLS = ['^GSPC', '^IXIC', '^DJI', '^RUT'];
+const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+
+const STORAGE_THEME_KEY = 'meridian_theme';
+const STORAGE_SHEET_KEY = 'meridian_last_sheet';
+const STORAGE_ALERT_RULES_KEY = 'meridian_alert_rules';
+const STORAGE_ALERT_PREFS_KEY = 'meridian_alert_prefs';
+
+const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'holdings', label: 'Holdings', icon: Briefcase },
+  { id: 'trends', label: 'Market Trends', icon: TrendingUp },
+  { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { id: 'dividends', label: 'Dividend History', icon: DollarSign },
+  { id: 'alerts', label: 'Price Alerts', icon: Bell },
+  { id: 'sheet', label: 'Google Sheet', icon: FileSpreadsheet },
+];
+
+interface ToastMessage {
+  id: string;
+  title: string;
+  body: string;
+  tone: 'info' | 'gain' | 'loss';
+}
+
+export default function App() {
+  // Theme state (Light / Dark)
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_THEME_KEY);
+      return saved ? saved === 'dark' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(STORAGE_THEME_KEY, darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [darkMode]);
+
+  // Auth state (strict in-memory accessToken)
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+
+  // Navigation & UI chrome
+  const [activeNav, setActiveNav] = useState<NavSection>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmDialogState | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Connected Google Sheet & Ledger state
+  const [connectedSheet, setConnectedSheet] = useState<ConnectedSheet | null>(null);
+  const [trades, setTrades] = useState<Trade[]>([]);
+  const [dividends, setDividends] = useState<DividendRecord[]>([]);
+  const [dividendTab, setDividendTab] = useState<SheetTabInfo | null>(null);
+  const hasDividendsTab = Boolean(dividendTab);
+
+  const [columnMap, setColumnMap] = useState<ColumnMapping>(DEFAULT_COLUMN_MAP);
+  const [sheetIsEmpty, setSheetIsEmpty] = useState(false);
+  const [hasRecognizedHeaders, setHasRecognizedHeaders] = useState(true);
+  const [loadingSheet, setLoadingSheet] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [avanzaClass, setAvanzaClass] = useState<AvanzaCourtageClass>('MINI');
+
+  // Trade & Create Sheet modal state
+  const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
+  const [defaultTradeTicker, setDefaultTradeTicker] = useState('');
+  const [createSheetModalOpen, setCreateSheetModalOpen] = useState(false);
+
+  // Market data & real-time polling state
+  const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
+  const [loadingQuotes, setLoadingQuotes] = useState(false);
+  const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
+  const [pollIntervalSec, setPollIntervalSec] = useState<number>(15);
+  const [selectedTrendSymbol, setSelectedTrendSymbol] = useState<string>('^GSPC');
+
+  // Automated Push Notifications & Price Alert state
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(() =>
+    getNotificationPermission()
+  );
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_ALERT_PREFS_KEY);
+      if (raw) return JSON.parse(raw).soundEnabled !== false;
+    } catch {}
+    return true;
+  });
+  const [globalMoveEnabled, setGlobalMoveEnabled] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_ALERT_PREFS_KEY);
+      if (raw) return JSON.parse(raw).globalMoveEnabled !== false;
+    } catch {}
+    return true;
+  });
+  const [globalMoveThreshold, setGlobalMoveThreshold] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_ALERT_PREFS_KEY);
+      if (raw) {
+        const parsed = Number(JSON.parse(raw).globalMoveThreshold);
+        if (parsed > 0) return parsed;
+      }
+    } catch {}
+    return 3;
+  });
+  const [alertRules, setAlertRules] = useState<PriceAlertRule[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_ALERT_RULES_KEY);
+      if (raw) return JSON.parse(raw) as PriceAlertRule[];
+    } catch {}
+    return [];
+  });
+  const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
+  const [alertPrefillTicker, setAlertPrefillTicker] = useState<string>('');
+
+  const cooldownMapRef = useRef<Map<string, number>>(new Map());
+
+  const pushToast = useCallback((title: string, body: string, tone: ToastMessage['tone'] = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [{ id, title, body, tone }, ...prev].slice(0, 4));
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 6000);
+  }, []);
+
+  // Persist non-sensitive alert prefs & rules
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_ALERT_PREFS_KEY,
+        JSON.stringify({ soundEnabled, globalMoveEnabled, globalMoveThreshold })
+      );
+    } catch {}
+  }, [soundEnabled, globalMoveEnabled, globalMoveThreshold]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_ALERT_RULES_KEY, JSON.stringify(alertRules));
+    } catch {}
+  }, [alertRules]);
+
+  // Firebase Auth initialization
+  useEffect(() => {
+    const unsub = initAuth(
+      (authedUser, token) => {
+        setUser(authedUser);
+        setAccessToken(token);
+        setSessionExpired(false);
+        setAuthReady(true);
+      },
+      () => {
+        setAccessToken(null);
+        setAuthReady(true);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const handleAuthExpired = useCallback(() => {
+    clearAccessToken();
+    setAccessToken(null);
+    setSessionExpired(true);
+  }, []);
+
+  // Load trades and dividends from Google Sheet
+  const loadTrades = useCallback(
+    async (token: string, sheet: ConnectedSheet) => {
+      setLoadingSheet(true);
+      setSheetError(null);
+      try {
+        const [tradeRes, divRes] = await Promise.all([
+          readTradesFromSheet(token, sheet.spreadsheetId, sheet.tabName),
+          readDividendsFromSheet(token, sheet.spreadsheetId, sheet.tabs),
+        ]);
+        setTrades(tradeRes.trades);
+        setColumnMap(tradeRes.columnMap);
+        setSheetIsEmpty(tradeRes.isEmpty);
+        setHasRecognizedHeaders(tradeRes.hasRecognizedHeaders);
+
+        setDividends(divRes.dividends);
+        setDividendTab(divRes.dividendTab);
+      } catch (err: any) {
+        if (err?.name === 'AuthExpiredError') {
+          handleAuthExpired();
+          return;
+        }
+        setSheetError(err?.message || 'Unable to read transactions from the connected Google Sheet.');
+      } finally {
+        setLoadingSheet(false);
+      }
+    },
+    [handleAuthExpired]
+  );
+
+  const handleEnsureDividendsTab = async () => {
+    if (!accessToken || !connectedSheet) return;
+    try {
+      await ensureDividendsTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs);
+      const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
+      setConnectedSheet((prev) => (prev ? { ...prev, tabs: meta.tabs } : prev));
+      await loadTrades(accessToken, connectedSheet);
+      pushToast('Dividends Tab Ready', `Created or connected "${DIVIDEND_TAB_NAME}" tab.`, 'info');
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') {
+        handleAuthExpired();
+        return;
+      }
+      pushToast('Error', err?.message || 'Failed to create Dividends tab.', 'loss');
+    }
+  };
+
+  const handleAppendDividend = async (dividendInput: Omit<DividendRecord, 'rowIndex'>) => {
+    if (!accessToken || !connectedSheet) return;
+    let targetTabName = dividendTab?.title || DIVIDEND_TAB_NAME;
+    if (!dividendTab) {
+      try {
+        await ensureDividendsTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs);
+        const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
+        setConnectedSheet((prev) => (prev ? { ...prev, tabs: meta.tabs } : prev));
+      } catch {}
+    }
+    try {
+      await appendDividendToSheet(accessToken, connectedSheet.spreadsheetId, targetTabName, dividendInput);
+      await loadTrades(accessToken, connectedSheet);
+      pushToast('Dividend Recorded', `${formatCurrency(dividendInput.netAmount, dividendInput.currency)} from ${dividendInput.ticker} logged.`, 'gain');
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') {
+        handleAuthExpired();
+        return;
+      }
+      pushToast('Failed to Log Dividend', err?.message || 'Google Sheets API error.', 'loss');
+    }
+  };
+
+  const handleDeleteDividend = async (dividend: DividendRecord) => {
+    if (!accessToken || !connectedSheet || !dividendTab) return;
+    try {
+      await deleteDividendFromSheet(accessToken, connectedSheet.spreadsheetId, dividendTab.sheetId, dividend.rowIndex);
+      await loadTrades(accessToken, connectedSheet);
+      pushToast('Dividend Deleted', `Removed ${dividend.ticker} dividend record (#${dividend.rowIndex}).`, 'info');
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') {
+        handleAuthExpired();
+        return;
+      }
+      pushToast('Failed to Delete Dividend', err?.message || 'Google Sheets API error.', 'loss');
+    }
+  };
+
+  // Auto-reconnect last used spreadsheet after login
+  useEffect(() => {
+    if (!accessToken) return;
+    let cancelled = false;
+
+    const restoreLastSheet = async () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_SHEET_KEY);
+        if (!raw) {
+          setActiveNav('sheet');
+          return;
+        }
+        const saved = JSON.parse(raw) as { spreadsheetId?: string; tabName?: string };
+        if (!saved?.spreadsheetId) {
+          setActiveNav('sheet');
+          return;
+        }
+        const meta = await getSpreadsheetMetadata(accessToken, saved.spreadsheetId);
+        if (cancelled) return;
+        const matchedTab =
+          meta.tabs.find((t) => t.title === saved.tabName) ||
+          meta.tabs.find((t) => /trade|portfolio|stock/i.test(t.title)) ||
+          meta.tabs[0];
+
+        if (!matchedTab) {
+          setActiveNav('sheet');
+          return;
+        }
+        const sheetObj: ConnectedSheet = {
+          spreadsheetId: meta.spreadsheetId,
+          title: meta.title,
+          url: meta.url,
+          tabName: matchedTab.title,
+          sheetId: matchedTab.sheetId,
+          tabs: meta.tabs,
+        };
+        setConnectedSheet(sheetObj);
+        await loadTrades(accessToken, sheetObj);
+      } catch (err: any) {
+        if (err?.name === 'AuthExpiredError') {
+          handleAuthExpired();
+          return;
+        }
+        if (!cancelled) {
+          setActiveNav('sheet');
+        }
+      }
+    };
+
+    restoreLastSheet();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, loadTrades, handleAuthExpired]);
+
+  // Compute holdings & portfolio summary with dividends and Avanza courtage fees
+  const { holdings, summary } = useMemo(
+    () => computePortfolio(trades, quotes, avanzaClass, { SEK: 1 }, dividends),
+    [trades, quotes, avanzaClass, dividends]
+  );
+
+  // Keep selectedTrendSymbol defaulted to top holding when portfolio loads
+  useEffect(() => {
+    if (holdings.length > 0 && selectedTrendSymbol === '^GSPC') {
+      setSelectedTrendSymbol(holdings[0].ticker);
+    }
+  }, [holdings, selectedTrendSymbol]);
+
+  // Gather all symbols to stream in real time
+  const watchedSymbols = useMemo(() => {
+    const set = new Set<string>(BENCHMARK_SYMBOLS);
+    holdings.forEach((h) => set.add(h.ticker));
+    trades.forEach((t) => set.add(t.ticker));
+    alertRules.filter((r) => r.enabled && r.ticker !== '*').forEach((r) => set.add(r.ticker));
+    if (selectedTrendSymbol) set.add(selectedTrendSymbol);
+    return Array.from(set);
+  }, [holdings, trades, alertRules, selectedTrendSymbol]);
+
+  // Evaluate automated price alerts against newly fetched real-time quotes
+  const evaluatePriceAlerts = useCallback(
+    (latestQuotes: Record<string, MarketQuote>) => {
+      const now = Date.now();
+      const heldTickers = new Set(holdings.map((h) => h.ticker));
+      const newlyTriggered: AlertEvent[] = [];
+
+      const triggerAlert = (
+        cooldownKey: string,
+        ruleId: string,
+        ticker: string,
+        title: string,
+        message: string,
+        quote: MarketQuote
+      ) => {
+        const last = cooldownMapRef.current.get(cooldownKey) || 0;
+        if (now - last < ALERT_COOLDOWN_MS) return;
+        cooldownMapRef.current.set(cooldownKey, now);
+
+        const direction: 'up' | 'down' = quote.changePercent >= 0 ? 'up' : 'down';
+        const ev: AlertEvent = {
+          id: `${now}-${cooldownKey}`,
+          ruleId,
+          ticker,
+          currency: quote.currency,
+          title,
+          message,
+          price: quote.price,
+          changePercent: quote.changePercent,
+          triggeredAt: now,
+          read: false,
+          direction,
+        };
+        newlyTriggered.push(ev);
+
+        sendBrowserNotification(`${ticker}: ${title}`, message, cooldownKey);
+        if (soundEnabled) playAlertChime(direction);
+        pushToast(`${ticker} · ${title}`, message, direction === 'up' ? 'gain' : 'loss');
+      };
+
+      // 1. Global significant intraday move monitor across all portfolio holdings
+      if (globalMoveEnabled && globalMoveThreshold > 0) {
+        for (const ticker of heldTickers) {
+          const q = latestQuotes[ticker];
+          if (!q) continue;
+          if (Math.abs(q.changePercent) >= globalMoveThreshold) {
+            const verb = q.changePercent >= 0 ? 'surged' : 'dropped';
+            triggerAlert(
+              `global:${ticker}:${q.changePercent >= 0 ? 'up' : 'down'}`,
+              'global',
+              ticker,
+              `Significant Intraday Move (${formatPercent(q.changePercent)})`,
+              `${ticker} ${verb} ${formatPercent(q.changePercent)} to ${formatCurrency(q.price, q.currency)} (threshold ±${globalMoveThreshold}%).`,
+              q
+            );
+          }
+        }
+      }
+
+      // 2. Custom ticker alert rules
+      for (const rule of alertRules) {
+        if (!rule.enabled) continue;
+        const q = latestQuotes[rule.ticker];
+        if (!q) continue;
+
+        if (rule.condition === 'ABOVE' && q.price >= rule.threshold) {
+          triggerAlert(
+            `rule:${rule.id}`,
+            rule.id,
+            rule.ticker,
+            `Crossed Above ${formatCurrency(rule.threshold, q.currency)}`,
+            `${rule.ticker} is trading at ${formatCurrency(q.price, q.currency)} (${formatPercent(q.changePercent)} today).`,
+            q
+          );
+        } else if (rule.condition === 'BELOW' && q.price <= rule.threshold) {
+          triggerAlert(
+            `rule:${rule.id}`,
+            rule.id,
+            rule.ticker,
+            `Dropped Below ${formatCurrency(rule.threshold, q.currency)}`,
+            `${rule.ticker} is trading at ${formatCurrency(q.price, q.currency)} (${formatPercent(q.changePercent)} today).`,
+            q
+          );
+        } else if (rule.condition === 'PCT_MOVE' && Math.abs(q.changePercent) >= rule.threshold) {
+          triggerAlert(
+            `rule:${rule.id}`,
+            rule.id,
+            rule.ticker,
+            `Moved ${formatPercent(q.changePercent)} Intraday`,
+            `${rule.ticker} exceeded your ±${rule.threshold}% alert threshold at ${formatCurrency(q.price, q.currency)}.`,
+            q
+          );
+        }
+      }
+
+      if (newlyTriggered.length > 0) {
+        setAlertEvents((prev) => [...newlyTriggered, ...prev].slice(0, 60));
+      }
+    },
+    [holdings, globalMoveEnabled, globalMoveThreshold, alertRules, soundEnabled, pushToast]
+  );
+
+  const refreshQuotes = useCallback(async () => {
+    if (watchedSymbols.length === 0) return;
+    setLoadingQuotes(true);
+    try {
+      const res = await fetchMarketQuotes(watchedSymbols);
+      setQuotes((prev) => ({ ...prev, ...res.quotes }));
+      setLastQuoteAt(res.fetchedAt);
+      evaluatePriceAlerts(res.quotes);
+    } catch {
+      // Keep prior quotes if transient network hiccup occurs
+    } finally {
+      setLoadingQuotes(false);
+    }
+  }, [watchedSymbols, evaluatePriceAlerts]);
+
+  // Real-time quote polling loop when signed in
+  useEffect(() => {
+    if (!accessToken) return;
+    refreshQuotes();
+    if (pollIntervalSec <= 0) return;
+    const timer = window.setInterval(refreshQuotes, pollIntervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [accessToken, pollIntervalSec, refreshQuotes]);
+
+  // Auth handlers
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const result = await googleSignIn();
+      setUser(result.user);
+      setAccessToken(result.accessToken);
+      setSessionExpired(false);
+    } catch (err: any) {
+      if (err?.code === 'auth/popup-closed-by-user') {
+        setAuthError('Sign-in popup was closed before completing authentication.');
+      } else {
+        setAuthError(err?.message || 'Unable to sign in with Google. Please try again.');
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logout();
+    setUser(null);
+    setAccessToken(null);
+    setConnectedSheet(null);
+    setTrades([]);
+    setSessionExpired(false);
+  };
+
+  // Sheet connection handlers
+  const handleSheetConnected = async (sheet: ConnectedSheet) => {
+    if (!accessToken) return;
+    setConnectedSheet(sheet);
+    try {
+      localStorage.setItem(
+        STORAGE_SHEET_KEY,
+        JSON.stringify({ spreadsheetId: sheet.spreadsheetId, tabName: sheet.tabName })
+      );
+    } catch {}
+    await loadTrades(accessToken, sheet);
+    pushToast('Google Sheet Connected', `Synced "${sheet.title}" (${sheet.tabName}).`, 'info');
+    if (activeNav === 'sheet') {
+      setActiveNav('overview');
+    }
+  };
+
+  const handleSwitchTab = async (tab: SheetTabInfo) => {
+    if (!accessToken || !connectedSheet) return;
+    const updated: ConnectedSheet = {
+      ...connectedSheet,
+      tabName: tab.title,
+      sheetId: tab.sheetId,
+    };
+    setConnectedSheet(updated);
+    try {
+      localStorage.setItem(
+        STORAGE_SHEET_KEY,
+        JSON.stringify({ spreadsheetId: updated.spreadsheetId, tabName: updated.tabName })
+      );
+    } catch {}
+    await loadTrades(accessToken, updated);
+  };
+
+  const handleRequestCreateNewSheet = (title: string, tabName: string) => {
+    if (!accessToken) return;
+    setConfirmRequest({
+      title: 'Create New Google Spreadsheet',
+      description: `Create a brand-new Google Sheet named "${title}" in your Google Drive with a pre-formatted "${tabName}" ledger tab and switch your portfolio to it?`,
+      details: [
+        `Spreadsheet: ${title}`,
+        `Worksheet Tab: ${tabName}`,
+        `Columns (Row 1 frozen): ${DEFAULT_HEADERS.join(' · ')}`,
+      ],
+      confirmLabel: 'Create & Connect Sheet',
+      variant: 'primary',
+      onConfirm: async () => {
+        try {
+          const created = await createPortfolioSpreadsheet(accessToken, title, tabName);
+          setCreateSheetModalOpen(false);
+          await handleSheetConnected({
+            spreadsheetId: created.spreadsheetId,
+            title: created.title,
+            url: created.url,
+            tabName: created.tabName,
+            sheetId: created.sheetId,
+            tabs: created.tabs,
+          });
+        } catch (err: any) {
+          if (err?.name === 'AuthExpiredError') {
+            handleAuthExpired();
+            return;
+          }
+          setSheetError(err?.message || 'Failed to create new Google Sheet.');
+        }
+      },
+    });
+  };
+
+  // Trade CRUD handlers — EVERY Google Sheet write is gated behind ConfirmModal!
+  const handleOpenNewTrade = (ticker = '') => {
+    if (!connectedSheet) {
+      setActiveNav('sheet');
+      pushToast('Select a Google Sheet First', 'Connect or create a portfolio Google Sheet before logging trades.', 'info');
+      return;
+    }
+    setEditingTrade(null);
+    setDefaultTradeTicker(ticker);
+    setTradeModalOpen(true);
+  };
+
+  const handleOpenEditTrade = (trade: Trade) => {
+    setEditingTrade(trade);
+    setDefaultTradeTicker(trade.ticker);
+    setTradeModalOpen(true);
+  };
+
+  const handleSubmitTradeForm = (
+    tradeInput: Omit<Trade, 'rowIndex'>,
+    _currency: string,
+    editingRowIndex?: number
+  ) => {
+    if (!accessToken || !connectedSheet) return;
+
+    const gross = tradeInput.shares * tradeInput.price;
+    const net = tradeInput.type === 'BUY' ? gross + tradeInput.fees : Math.max(0, gross - tradeInput.fees);
+
+    if (editingRowIndex) {
+      setConfirmRequest({
+        title: `Update Row #${editingRowIndex} in Google Sheet`,
+        description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${connectedSheet.tabName}) with these updated transaction details?`,
+        details: [
+          `Action: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price)}`,
+          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees)}`,
+          `Net Total: ${formatCurrency(net)}`,
+          tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (empty)',
+        ],
+        confirmLabel: 'Update Row in Sheet',
+        variant: 'primary',
+        onConfirm: async () => {
+          try {
+            await updateTradeInSheet(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              connectedSheet.tabName,
+              { ...tradeInput, rowIndex: editingRowIndex },
+              columnMap
+            );
+            setTradeModalOpen(false);
+            setEditingTrade(null);
+            await loadTrades(accessToken, connectedSheet);
+            pushToast('Trade Updated', `Row #${editingRowIndex} (${tradeInput.ticker}) saved to Google Sheet.`, 'info');
+          } catch (err: any) {
+            if (err?.name === 'AuthExpiredError') {
+              handleAuthExpired();
+              return;
+            }
+            setSheetError(err?.message || 'Failed to update row in Google Sheet.');
+          }
+        },
+      });
+    } else {
+      setConfirmRequest({
+        title: `Append ${tradeInput.type} Order to Google Sheet`,
+        description: `Add this new transaction row to "${connectedSheet.title}" (${connectedSheet.tabName})?`,
+        details: [
+          `Order: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price)}`,
+          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees)}`,
+          `Net Total: ${formatCurrency(net)}`,
+          tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (none)',
+        ],
+        confirmLabel: 'Save Trade to Sheet',
+        variant: 'primary',
+        onConfirm: async () => {
+          try {
+            await appendTradeToSheet(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              connectedSheet.tabName,
+              tradeInput,
+              columnMap
+            );
+            setTradeModalOpen(false);
+            await loadTrades(accessToken, connectedSheet);
+            pushToast(
+              `${tradeInput.type} Order Recorded`,
+              `${tradeInput.shares} ${tradeInput.ticker} appended to "${connectedSheet.title}".`,
+              tradeInput.type === 'BUY' ? 'gain' : 'info'
+            );
+          } catch (err: any) {
+            if (err?.name === 'AuthExpiredError') {
+              handleAuthExpired();
+              return;
+            }
+            setSheetError(err?.message || 'Failed to append trade to Google Sheet.');
+          }
+        },
+      });
+    }
+  };
+
+  const handleRequestDeleteTrade = (trade: Trade) => {
+    if (!accessToken || !connectedSheet) return;
+    setConfirmRequest({
+      title: `Delete Row #${trade.rowIndex} from Google Sheet?`,
+      description: `Permanently delete this transaction row from "${connectedSheet.title}" (${connectedSheet.tabName})? This will remove the row directly from your Google Spreadsheet.`,
+      details: [
+        `Sheet Row: #${trade.rowIndex}`,
+        `Trade: ${trade.type} ${trade.shares} ${trade.ticker} @ ${formatCurrency(trade.price)}`,
+        `Date: ${trade.date}`,
+      ],
+      confirmLabel: 'Delete Row',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteTradeFromSheet(
+            accessToken,
+            connectedSheet.spreadsheetId,
+            connectedSheet.sheetId,
+            trade.rowIndex
+          );
+          await loadTrades(accessToken, connectedSheet);
+          pushToast('Row Deleted', `Removed ${trade.ticker} row #${trade.rowIndex} from Google Sheet.`, 'loss');
+        } catch (err: any) {
+          if (err?.name === 'AuthExpiredError') {
+            handleAuthExpired();
+            return;
+          }
+          setSheetError(err?.message || 'Failed to delete row from Google Sheet.');
+        }
+      },
+    });
+  };
+
+  // Alert handlers
+  const handleRequestNotificationPermission = async () => {
+    const next = await requestNotificationPermission();
+    setNotifPermission(next);
+    if (next === 'granted') {
+      pushToast('Push Notifications Enabled', 'Meridian will notify you automatically on significant stock price moves.', 'gain');
+    }
+  };
+
+  const handleSendTestNotification = () => {
+    const sampleHolding = holdings[0];
+    const ticker = sampleHolding?.ticker || 'AAPL';
+    const q = quotes[ticker];
+    const price = q?.price ?? sampleHolding?.currentPrice ?? 225.0;
+    const pct = q?.changePercent ?? 3.45;
+    const title = 'Test Price Change Alert';
+    const message = `${ticker} is trading at ${formatCurrency(price)} (${formatPercent(pct)} today). Push notifications are working.`;
+
+    const sentNative = sendBrowserNotification(`Meridian · ${ticker}`, message, `test-${Date.now()}`);
+    if (soundEnabled) playAlertChime(pct >= 0 ? 'up' : 'down');
+    pushToast(`${ticker} · ${title}`, sentNative ? `${message} (Browser notification sent)` : message, pct >= 0 ? 'gain' : 'loss');
+
+    setAlertEvents((prev) => [
+      {
+        id: `test-${Date.now()}`,
+        ruleId: 'test',
+        ticker,
+        currency: q?.currency || sampleHolding?.currency || 'USD',
+        title,
+        message,
+        price,
+        changePercent: pct,
+        triggeredAt: Date.now(),
+        read: false,
+        direction: pct >= 0 ? 'up' : 'down',
+      },
+      ...prev,
+    ]);
+  };
+
+  const unreadAlertsCount = useMemo(
+    () => alertEvents.filter((e) => !e.read).length,
+    [alertEvents]
+  );
+
+  // Loading initial Firebase auth check
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#0B0F17]">
+        <div className="text-center">
+          <div className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+            Meridian
+          </div>
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Initializing workspace...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated Gateway
+  if (!accessToken) {
+    return (
+      <AuthGateway
+        onSignIn={handleSignIn}
+        isSigningIn={isSigningIn}
+        authError={authError}
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+        sessionExpired={sessionExpired}
+      />
+    );
+  }
+
+  const activeNavTitle = NAV_ITEMS.find((item) => item.id === activeNav)?.label || 'Overview';
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#0B0F17] dark:text-slate-100">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/60 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Left Sidebar Navigation (256px) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800/90 dark:bg-[#0E131D] ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800/90">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            Meridian
+          </span>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation"
+            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden dark:text-slate-400 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label="Main navigation">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveNav(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-slate-900 text-white dark:bg-blue-600/15 dark:text-blue-300'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </span>
+                {item.id === 'alerts' && unreadAlertsCount > 0 && (
+                  <span className="font-mono text-xs font-semibold text-amber-500 dark:text-amber-400">
+                    {unreadAlertsCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Bottom Workspace Controls: Sheet Info, Dark Mode, Account */}
+        <div className="space-y-3 border-t border-slate-200 p-4 dark:border-slate-800/90">
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveNav('sheet');
+                setMobileMenuOpen(false);
+              }}
+              className="w-full text-left"
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Google Sheet Backend
+              </div>
+              <div className="mt-0.5 truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {connectedSheet ? connectedSheet.title : 'Not connected'}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {connectedSheet ? `Tab: ${connectedSheet.tabName}` : 'Choose existing or create new'}
+              </div>
+            </button>
+            <div className="mt-2.5 flex items-center gap-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateSheetModalOpen(true);
+                  setMobileMenuOpen(false);
+                }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-blue-600 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-400 dark:hover:text-blue-400 whitespace-nowrap"
+              >
+                <FilePlus2 className="h-3 w-3 shrink-0" />
+                New Sheet
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNav('sheet');
+                  setMobileMenuOpen(false);
+                }}
+                className="inline-flex flex-1 items-center justify-center rounded border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 whitespace-nowrap"
+              >
+                Switch
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setDarkMode((prev) => !prev)}
+              className="flex flex-1 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {darkMode ? 'Light Mode' : 'Dark Mode'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:border-rose-300 hover:text-rose-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-800 dark:hover:text-rose-400"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {user && (
+            <div className="flex items-center gap-2.5 pt-1">
+              {user.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'Google user avatar'}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                />
+              ) : (
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-semibold text-white">
+                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                  {user.displayName || 'Google Account'}
+                </div>
+                <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  {user.email}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Clean SaaS Dashboard Top Bar Contract */}
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 dark:border-slate-800/90 dark:bg-[#0E131D]/95">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="rounded-md p-2 text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            <div className="flex items-center gap-2 truncate text-sm">
+              <span className="hidden sm:inline text-slate-400 dark:text-slate-500">Meridian</span>
+              <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
+                /
+              </span>
+              <h1 className="truncate font-display text-sm font-semibold text-slate-900 dark:text-white">
+                {activeNavTitle}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <label htmlFor="poll-cadence" className="sr-only">
+                Live refresh cadence
+              </label>
+              <select
+                id="poll-cadence"
+                value={pollIntervalSec}
+                onChange={(e) => setPollIntervalSec(Number(e.target.value))}
+                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-xs text-slate-700 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              >
+                <option value={10}>Live 10s</option>
+                <option value={15}>Live 15s</option>
+                <option value={30}>Live 30s</option>
+                <option value={60}>Live 60s</option>
+                <option value={0}>Manual</option>
+              </select>
+              {lastQuoteAt && (
+                <span className="font-mono text-[11px] tabular-nums whitespace-nowrap">
+                  {formatTimeShort(lastQuoteAt)}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                await refreshQuotes();
+                if (connectedSheet && accessToken) {
+                  await loadTrades(accessToken, connectedSheet);
+                }
+              }}
+              disabled={loadingQuotes || loadingSheet}
+              aria-label="Sync sheet and refresh quotes"
+              title="Sync Google Sheet & refresh quotes"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingQuotes || loadingSheet ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">Sync</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenNewTrade()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Log Trade
+            </button>
+          </div>
+        </header>
+
+        {/* Main Scrollable Viewport */}
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-6 sm:px-6">
+          {sheetError && (
+            <div className="mb-6 flex items-center justify-between gap-4 rounded-md border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+              <span>{sheetError}</span>
+              <button
+                type="button"
+                onClick={() => setSheetError(null)}
+                aria-label="Dismiss error"
+                className="rounded p-1 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {!connectedSheet && activeNav !== 'sheet' && (
+            <div className="mb-6 flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-blue-900/60 dark:bg-blue-950/30">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                  Choose or create a Google Sheet for your portfolio
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                  Start fresh in a brand-new formatted Google Sheet, or point to an existing spreadsheet in your Google Drive.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCreateSheetModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  Create New Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('sheet')}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  Use Existing Sheet
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeNav === 'overview' && (
+            <OverviewSection
+              summary={summary}
+              holdings={holdings}
+              trades={trades}
+              quotes={quotes}
+              dividends={dividends}
+              loadingSheet={loadingSheet}
+              darkMode={darkMode}
+              onNavigate={setActiveNav}
+              onInspectTicker={(sym) => {
+                setSelectedTrendSymbol(sym);
+                setActiveNav('trends');
+              }}
+              onOpenNewTrade={handleOpenNewTrade}
+            />
+          )}
+
+          {activeNav === 'holdings' && (
+            <HoldingsView
+              holdings={holdings}
+              loading={loadingSheet}
+              onInspectTicker={(sym) => {
+                setSelectedTrendSymbol(sym);
+                setActiveNav('trends');
+              }}
+              onOpenNewTrade={handleOpenNewTrade}
+              onCreateAlertForTicker={(sym) => {
+                setAlertPrefillTicker(sym);
+                setActiveNav('alerts');
+              }}
+            />
+          )}
+
+          {activeNav === 'trends' && (
+            <MarketTrendsView
+              activeSymbol={selectedTrendSymbol}
+              onSelectSymbol={setSelectedTrendSymbol}
+              holdings={holdings}
+              trades={trades}
+              quotes={quotes}
+              darkMode={darkMode}
+              onOpenNewTrade={handleOpenNewTrade}
+              onCreateAlertForTicker={(sym) => {
+                setAlertPrefillTicker(sym);
+                setActiveNav('alerts');
+              }}
+            />
+          )}
+
+          {activeNav === 'transactions' && (
+            <TransactionsView
+              trades={trades}
+              quotes={quotes}
+              avanzaClass={avanzaClass}
+              loading={loadingSheet}
+              sheetTitle={connectedSheet?.title || 'Not Connected'}
+              tabName={connectedSheet?.tabName || '—'}
+              onAddTrade={() => handleOpenNewTrade()}
+              onEditTrade={handleOpenEditTrade}
+              onDeleteTrade={handleRequestDeleteTrade}
+            />
+          )}
+
+          {activeNav === 'dividends' && (
+            <DividendHistoryView
+              dividends={dividends}
+              holdings={holdings}
+              loading={loadingSheet}
+              connectedSheet={connectedSheet}
+              hasDividendsTab={hasDividendsTab}
+              onEnsureDividendsTab={handleEnsureDividendsTab}
+              onAppendDividend={handleAppendDividend}
+              onDeleteDividend={handleDeleteDividend}
+              onRequestConfirm={setConfirmRequest}
+            />
+          )}
+
+          {activeNav === 'alerts' && (
+            <AlertsView
+              permission={notifPermission}
+              soundEnabled={soundEnabled}
+              globalMoveThreshold={globalMoveThreshold}
+              globalMoveEnabled={globalMoveEnabled}
+              rules={alertRules}
+              events={alertEvents}
+              holdings={holdings}
+              quotes={quotes}
+              prefillTicker={alertPrefillTicker}
+              onRequestPermission={handleRequestNotificationPermission}
+              onToggleSound={() => setSoundEnabled((prev) => !prev)}
+              onUpdateGlobalMove={(enabled, threshold) => {
+                setGlobalMoveEnabled(enabled);
+                setGlobalMoveThreshold(threshold);
+              }}
+              onAddRule={(rule) => {
+                setAlertRules((prev) => [
+                  {
+                    ...rule,
+                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    createdAt: Date.now(),
+                  },
+                  ...prev,
+                ]);
+                pushToast(
+                  'Alert Rule Created',
+                  `Monitoring ${rule.ticker} automatically on every live price tick.`,
+                  'info'
+                );
+              }}
+              onToggleRule={(id) =>
+                setAlertRules((prev) =>
+                  prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+                )
+              }
+              onDeleteRule={(id) =>
+                setAlertRules((prev) => prev.filter((r) => r.id !== id))
+              }
+              onSendTestNotification={handleSendTestNotification}
+              onMarkAllRead={() =>
+                setAlertEvents((prev) => prev.map((e) => ({ ...e, read: true })))
+              }
+              onClearEvents={() => setAlertEvents([])}
+            />
+          )}
+
+          {activeNav === 'sheet' && (
+            <SheetSelectorView
+              accessToken={accessToken}
+              connectedSheet={connectedSheet}
+              sheetIsEmpty={sheetIsEmpty}
+              hasRecognizedHeaders={hasRecognizedHeaders}
+              onSheetConnected={handleSheetConnected}
+              onSwitchTab={handleSwitchTab}
+              onHeadersInitialized={async () => {
+                if (connectedSheet) {
+                  await loadTrades(accessToken, connectedSheet);
+                  pushToast('Headers Written', `Initialized A1:G1 in "${connectedSheet.tabName}".`, 'info');
+                }
+              }}
+              onRequestConfirm={setConfirmRequest}
+              onAuthExpired={handleAuthExpired}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Trade Entry / Edit Modal */}
+      <TradeModal
+        open={tradeModalOpen}
+        editingTrade={editingTrade}
+        defaultTicker={defaultTradeTicker}
+        sheetLabel={connectedSheet ? `${connectedSheet.title} · ${connectedSheet.tabName}` : 'Google Sheet'}
+        avanzaClass={avanzaClass}
+        onChangeAvanzaClass={setAvanzaClass}
+        existingQuotes={quotes}
+        onClose={() => {
+          setTradeModalOpen(false);
+          setEditingTrade(null);
+        }}
+        onSubmitTrade={handleSubmitTradeForm}
+      />
+
+      {/* Create Brand-New Google Sheet Modal */}
+      <CreateSheetModal
+        open={createSheetModalOpen}
+        onClose={() => setCreateSheetModalOpen(false)}
+        onSubmit={handleRequestCreateNewSheet}
+      />
+
+      {/* Mandatory Explicit Confirmation Modal for ALL Google Sheets Mutations */}
+      <ConfirmModal request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+
+      {/* Live Push Alert & Sync Toast Stack */}
+      {toasts.length > 0 && (
+        <div
+          className="fixed right-4 bottom-4 z-50 flex w-full max-w-sm flex-col gap-2"
+          aria-live="polite"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5 shadow-lg dark:border-slate-700 dark:bg-[#131a27]"
+            >
+              <div className="min-w-0">
+                <div
+                  className={`text-xs font-semibold ${
+                    toast.tone === 'gain'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : toast.tone === 'loss'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {toast.title}
+                </div>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{toast.body}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                aria-label="Dismiss notification"
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
