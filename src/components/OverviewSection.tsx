@@ -778,7 +778,6 @@ export function OverviewSection({
                   <th className="px-4 py-3 text-right font-medium">Market Value</th>
                   <th className="px-4 py-3 text-right font-medium">Total Return</th>
                   <th className="px-4 py-3 text-right font-medium">TTM Div Yield</th>
-                  <th className="hidden xl:table-cell px-5 py-3 text-right font-medium">Intraday</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -842,11 +841,6 @@ export function OverviewSection({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           {formatCurrency(h.dividendsReceived, h.currency)} rec.
-                        </div>
-                      </td>
-                      <td className="hidden xl:table-cell px-5 py-3.5 text-right">
-                        <div className="inline-flex justify-end">
-                          <Sparkline points={h.sparkline} positive={dayPos} width={76} height={24} />
                         </div>
                       </td>
                     </tr>
