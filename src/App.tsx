@@ -405,13 +405,12 @@ export default function App() {
 
   // Gather all symbols to stream in real time
   const watchedSymbols = useMemo(() => {
-    const set = new Set<string>(BENCHMARK_SYMBOLS);
-    holdings.forEach((h) => set.add(h.ticker));
-    trades.forEach((t) => set.add(t.ticker));
-    alertRules.filter((r) => r.enabled && r.ticker !== '*').forEach((r) => set.add(r.ticker));
-    if (selectedTrendSymbol) set.add(selectedTrendSymbol);
+    const set = new Set<string>(['^GSPC', '^IXIC']);
+    trades.forEach((t) => {
+      if (t.ticker) set.add(t.ticker.trim().toUpperCase());
+    });
     return Array.from(set);
-  }, [holdings, trades, alertRules, selectedTrendSymbol]);
+  }, [trades]);
 
   // Evaluate automated price alerts against newly fetched real-time quotes
   const evaluatePriceAlerts = useCallback(
