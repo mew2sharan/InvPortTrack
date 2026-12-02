@@ -75,7 +75,7 @@ export interface ChartPoint {
   rsi14: number | null;
 }
 
-export type ChartRange = '1d' | '5d' | '1mo' | '3mo' | '6mo' | '1y' | '5y';
+export type ChartRange = '1mo' | '3mo' | '6mo' | '1y' | '5y';
 
 export interface MarketChartData {
   symbol: string;

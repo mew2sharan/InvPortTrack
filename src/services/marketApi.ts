@@ -131,7 +131,7 @@ export async function fetchMarketChart(symbol: string, range: ChartRange): Promi
 
   // Fallback chart generation for static hosting
   const baseQ = generateFallbackQuote(upper);
-  const count = range === '1d' ? 39 : range === '5d' ? 35 : 50;
+  const count = 50;
   const points = Array.from({ length: count }, (_, i) => {
     const progress = i / count;
     const priceVal = baseQ.price * (0.95 + progress * 0.06 + Math.sin(i * 0.5) * 0.015);

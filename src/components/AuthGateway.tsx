@@ -150,7 +150,7 @@ export function AuthGateway({
                   <span>Live Trend Charts</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                  Stream real-time quotes, intraday sparklines, multi-range OHLC history, and portfolio allocation weights.
+                  Stream real-time quotes, multi-range OHLC history, and portfolio allocation weights.
                 </p>
               </div>
 
@@ -160,7 +160,7 @@ export function AuthGateway({
                   <span>Push Price Alerts</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                  Automated browser notifications whenever holdings cross target prices or move sharply intraday.
+                  Automated browser notifications whenever holdings cross target prices or move sharply.
                 </p>
               </div>
             </div>
@@ -204,7 +204,6 @@ export function AuthGateway({
                     <th className="px-5 py-3 font-medium">Instrument</th>
                     <th className="px-4 py-3 text-right font-medium">Last Price</th>
                     <th className="px-4 py-3 text-right font-medium">Day Change</th>
-                    <th className="hidden sm:table-cell px-5 py-3 text-right font-medium">Intraday</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -225,9 +224,6 @@ export function AuthGateway({
                           </td>
                           <td className="px-4 py-3">
                             <div className="ml-auto h-4 w-20 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          </td>
-                          <td className="hidden sm:table-cell px-5 py-3">
-                            <div className="ml-auto h-5 w-20 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                           </td>
                         </tr>
                       );
@@ -263,11 +259,6 @@ export function AuthGateway({
                           ) : (
                             <span className="text-slate-400">—</span>
                           )}
-                        </td>
-                        <td className="hidden sm:table-cell px-5 py-3 text-right">
-                          <div className="inline-flex justify-end">
-                            <Sparkline points={q?.sparkline || []} positive={isPositive} width={84} height={26} />
-                          </div>
                         </td>
                       </tr>
                     );

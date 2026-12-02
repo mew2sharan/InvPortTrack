@@ -36,8 +36,6 @@ const BENCHMARKS = [
 ];
 
 const RANGES: { id: ChartRange; label: string }[] = [
-  { id: '1d', label: '1D' },
-  { id: '5d', label: '5D' },
   { id: '1mo', label: '1M' },
   { id: '3mo', label: '3M' },
   { id: '6mo', label: '6M' },
@@ -92,12 +90,7 @@ export function MarketTrendsView({
     loadChart();
   }, [activeSymbol, range]);
 
-  // Auto-refresh intraday chart every 20 seconds when viewing 1D
-  useEffect(() => {
-    if (range !== '1d') return;
-    const timer = window.setInterval(loadChart, 20000);
-    return () => window.clearInterval(timer);
-  }, [activeSymbol, range]);
+
 
   useEffect(() => {
     const q = searchInput.trim();

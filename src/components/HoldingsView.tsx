@@ -7,7 +7,7 @@ import {
   formatShares,
   formatSignedCurrency,
 } from '../utils/portfolioMath';
-import { Sparkline } from './Sparkline';
+
 
 type SortKey = 'marketValue' | 'dayChangePercent' | 'totalReturnPercent' | 'weight' | 'ticker';
 
@@ -198,7 +198,6 @@ export function HoldingsView({
                     <ArrowUpDown className="h-3 w-3" />
                   </button>
                 </th>
-                <th className="hidden xl:table-cell px-3 py-3 text-right font-medium">Sparkline</th>
                 <th className="px-5 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
@@ -262,11 +261,6 @@ export function HoldingsView({
                     </td>
                     <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                       {h.weight.toFixed(1)}%
-                    </td>
-                    <td className="hidden xl:table-cell px-3 py-3.5 text-right">
-                      <div className="inline-flex justify-end">
-                        <Sparkline points={h.sparkline} positive={dayPos} width={72} height={24} />
-                      </div>
                     </td>
                     <td
                       className="px-5 py-3.5 text-right"
