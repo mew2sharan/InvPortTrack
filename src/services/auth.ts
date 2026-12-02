@@ -10,7 +10,7 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.metadata.readonly',
 ];
 
-const CLIENT_ID = '166412287728-7e5446i3517uc835k8v3bj4ueigj3p8b.apps.googleusercontent.com';
+const CLIENT_ID = '900329871040-3t386o531hsoj4a4bq6s58733bbkc6tk.apps.googleusercontent.com';
 
 const STORAGE_USER_KEY = 'meridian_auth_user';
 const STORAGE_TOKEN_KEY = 'meridian_auth_token';
