@@ -67,7 +67,7 @@ export function TradeModal({
       setNotes(editingTrade.notes);
       setLiveQuote(existingQuotes[editingTrade.ticker] || null);
     } else {
-      const initTicker = defaultTicker.toUpperCase();
+      const initTicker = (defaultTicker || '').toUpperCase();
       setDate(new Date().toISOString().slice(0, 10));
       setTicker(initTicker);
       setType('BUY');
@@ -79,7 +79,7 @@ export function TradeModal({
     }
     setSearchResults([]);
     setShowDropdown(false);
-  }, [open, editingTrade, defaultTicker, existingQuotes]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

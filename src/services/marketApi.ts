@@ -70,19 +70,21 @@ export async function fetchMarketQuotes(symbols: string[]): Promise<{
     return { quotes: {}, failed: [], fetchedAt: Date.now() };
   }
 
-  try {
-    const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(unique.join(','))}`);
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      if (data?.quotes) {
-        return data;
+  // On GitHub Pages static hosting, /api/... returns 404. Skip fetching /api/ directly to prevent rate-limiting/error logs.
+  const isGitHubPages = window.location.hostname.includes('github.io');
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(unique.join(','))}`);
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        if (data?.quotes) {
+          return data;
+        }
       }
-    }
-  } catch {
-    // Backend API unreachable (e.g. GitHub Pages static hosting), fall back gracefully
+    } catch {}
   }
 
-  // Fallback quote generation for static hosting
+  // Fallback quote generation for static hosting & rate-limit resilience
   const quotes: Record<string, MarketQuote> = {};
   unique.forEach((sym) => {
     quotes[sym] = generateFallbackQuote(sym);
@@ -92,13 +94,16 @@ export async function fetchMarketQuotes(symbols: string[]): Promise<{
 
 export async function fetchFxRates(currencies: string[]): Promise<Record<string, number>> {
   const unique = Array.from(new Set(currencies.map((c) => c.trim().toUpperCase()).filter(Boolean)));
-  try {
-    const res = await fetch(`/api/market/fx?currencies=${encodeURIComponent(unique.join(','))}`);
-    if (res.ok) {
-      const data = (await res.json()) as { ratesToSek?: Record<string, number> };
-      if (data?.ratesToSek) return data.ratesToSek;
-    }
-  } catch {}
+  const isGitHubPages = window.location.hostname.includes('github.io');
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(`/api/market/fx?currencies=${encodeURIComponent(unique.join(','))}`);
+      if (res.ok) {
+        const data = (await res.json()) as { ratesToSek?: Record<string, number> };
+        if (data?.ratesToSek) return data.ratesToSek;
+      }
+    } catch {}
+  }
 
   // Fallback FX rates to SEK for static hosting
   const fallbackRates: Record<string, number> = {
@@ -120,14 +125,17 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
 
 export async function fetchMarketChart(symbol: string, range: ChartRange): Promise<MarketChartData> {
   const upper = symbol.trim().toUpperCase();
-  try {
-    const res = await fetch(
-      `/api/market/chart/${encodeURIComponent(upper)}?range=${encodeURIComponent(range)}`
-    );
-    if (res.ok) {
-      return (await res.json()) as MarketChartData;
-    }
-  } catch {}
+  const isGitHubPages = window.location.hostname.includes('github.io');
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(
+        `/api/market/chart/${encodeURIComponent(upper)}?range=${encodeURIComponent(range)}`
+      );
+      if (res.ok) {
+        return (await res.json()) as MarketChartData;
+      }
+    } catch {}
+  }
 
   // Fallback chart generation for static hosting
   const baseQ = generateFallbackQuote(upper);
@@ -171,13 +179,16 @@ export async function fetchMarketChart(symbol: string, range: ChartRange): Promi
 export async function searchMarketTickers(query: string): Promise<TickerSearchResult[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  try {
-    const res = await fetch(`/api/market/search?q=${encodeURIComponent(q)}`);
-    if (res.ok) {
-      const data = (await res.json()) as { results?: TickerSearchResult[] };
-      if (data?.results && data.results.length > 0) return data.results;
-    }
-  } catch {}
+  const isGitHubPages = window.location.hostname.includes('github.io');
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(`/api/market/search?q=${encodeURIComponent(q)}`);
+      if (res.ok) {
+        const data = (await res.json()) as { results?: TickerSearchResult[] };
+        if (data?.results && data.results.length > 0) return data.results;
+      }
+    } catch {}
+  }
 
   // Fallback search matching baseline tickers
   const results: TickerSearchResult[] = [];
