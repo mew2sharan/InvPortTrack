@@ -153,7 +153,7 @@ export function DividendHistoryView({
     <div className="space-y-6">
       {/* Header & Metric Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Cumulative Dividend Income
@@ -168,7 +168,7 @@ export function DividendHistoryView({
           </p>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Active Dividend Payers
@@ -183,7 +183,7 @@ export function DividendHistoryView({
           </p>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Google Sheet Status
@@ -212,7 +212,7 @@ export function DividendHistoryView({
 
       {/* Quarterly Dividend Income Bar Chart */}
       {quarterlyData.length > 0 && (
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -248,7 +248,7 @@ export function DividendHistoryView({
       )}
 
       {/* Main Table Section */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -382,7 +382,7 @@ export function DividendHistoryView({
 
       {/* Annual Summary Breakdown */}
       {groupedByYear.length > 0 && (
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white mb-3">
             Annual Dividend Income Breakdown
           </h3>

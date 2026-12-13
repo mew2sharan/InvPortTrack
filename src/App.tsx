@@ -819,7 +819,7 @@ export default function App() {
   // Loading initial Firebase auth check
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#0B0F17]">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#000000]">
         <div className="text-center">
           <div className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
             Meridian
@@ -849,7 +849,7 @@ export default function App() {
   const activeNavTitle = NAV_ITEMS.find((item) => item.id === activeNav)?.label || 'Overview';
 
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#0B0F17] dark:text-slate-100">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#000000] dark:text-slate-100">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -861,7 +861,7 @@ export default function App() {
 
       {/* Left Sidebar Navigation (256px) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800/90 dark:bg-[#0E131D] ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0 dark:border-slate-800/90 dark:bg-[#000000] ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -1007,7 +1007,7 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean SaaS Dashboard Top Bar Contract */}
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 dark:border-slate-800/90 dark:bg-[#0E131D]/95">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 dark:border-slate-800/90 dark:bg-[#000000]/95">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"

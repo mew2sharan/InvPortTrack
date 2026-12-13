@@ -123,7 +123,7 @@ export function MarketTrendsView({
   return (
     <div className="space-y-6">
       {/* Live Market Benchmarks Strip */}
-      <section className="grid grid-cols-2 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#111722]">
+      <section className="grid grid-cols-2 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#09090b]">
         {BENCHMARKS.map((bm, idx) => {
           const q = quotes[bm.symbol];
           const pos = (q?.change ?? 0) >= 0;
@@ -163,7 +163,7 @@ export function MarketTrendsView({
       </section>
 
       {/* Main Interactive Chart Panel */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
           {/* Ticker search + Portfolio quick tabs */}
           <div className="flex flex-wrap items-center gap-3">

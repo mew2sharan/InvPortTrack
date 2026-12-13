@@ -242,7 +242,7 @@ export function OverviewSection({
       {/* 4-Column Portfolio Summary Strip (Single elevation, hairline dividers) */}
       <section
         aria-label="Portfolio Summary"
-        className="grid grid-cols-1 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x dark:divide-slate-800 dark:border-slate-800 dark:bg-[#111722]"
+        className="grid grid-cols-1 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-5 lg:divide-x dark:divide-slate-800 dark:border-slate-800 dark:bg-[#09090b]"
       >
         <div className="p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -344,7 +344,7 @@ export function OverviewSection({
 
       {/* Main Split: Real-Time Market Trends Chart (8 cols) + Allocation Breakdown (4 cols) */}
       <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-slate-800">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -521,7 +521,7 @@ export function OverviewSection({
         </section>
 
         {/* Portfolio Allocation */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -619,7 +619,7 @@ export function OverviewSection({
         </section>
 
         {/* Sector Breakdown */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -700,7 +700,7 @@ export function OverviewSection({
       </div>
 
       {/* Holdings Summary Table */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">

@@ -55,8 +55,8 @@ export function AuthGateway({
   }, []);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#0B0F17] dark:text-slate-100">
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0E131D]">
+    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-[#000000] dark:text-slate-100">
+      <header className="border-b border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#000000]">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-8 px-6 py-4">
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             Meridian
@@ -168,7 +168,7 @@ export function AuthGateway({
 
           <section
             id="live-market"
-            className="flex flex-col rounded-lg border border-slate-200 bg-white dark:border-slate-800/90 dark:bg-[#111722] lg:col-span-7"
+            className="flex flex-col rounded-lg border border-slate-200 bg-white dark:border-slate-800/90 dark:bg-[#09090b] lg:col-span-7"
           >
             <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <div>

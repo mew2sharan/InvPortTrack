@@ -119,7 +119,7 @@ export function AlertsView({
     <div className="space-y-6">
       {/* Browser Push Notification & Global Auto-Monitor Configuration */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -184,7 +184,7 @@ export function AlertsView({
         </section>
 
         {/* Global Portfolio Volatility Guard */}
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -236,7 +236,7 @@ export function AlertsView({
       </div>
 
       {/* Custom Alert Rule Builder & Active Rules */}
-      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
         <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
           Custom Ticker Price Alerts
         </h3>
@@ -369,7 +369,7 @@ export function AlertsView({
       </section>
 
       {/* Triggered Alert History */}
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div>
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">

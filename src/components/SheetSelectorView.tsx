@@ -191,7 +191,7 @@ export function SheetSelectorView({
       )}
 
       {connectedSheet && (
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
@@ -265,7 +265,7 @@ export function SheetSelectorView({
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center gap-2">
             <FilePlus2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -325,7 +325,7 @@ export function SheetSelectorView({
           </form>
         </section>
 
-        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111722]">
+        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div>
             <div className="flex items-center gap-2">
               <Link2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -356,7 +356,7 @@ export function SheetSelectorView({
         </section>
       </div>
 
-      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#111722]">
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
           <div>
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">

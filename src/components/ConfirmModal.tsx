@@ -31,7 +31,7 @@ export function ConfirmModal({ request, onClose }: ConfirmModalProps) {
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#111722]">
+      <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <div
