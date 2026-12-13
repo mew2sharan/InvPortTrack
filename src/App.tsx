@@ -160,7 +160,7 @@ export default function App() {
   const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
   const [loadingQuotes, setLoadingQuotes] = useState(false);
   const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
-  const [pollIntervalSec, setPollIntervalSec] = useState<number>(15);
+  const [pollIntervalSec, setPollIntervalSec] = useState<number>(0);
   const [selectedTrendSymbol, setSelectedTrendSymbol] = useState<string>('^GSPC');
 
   // Automated Push Notifications & Price Alert state
