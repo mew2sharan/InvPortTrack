@@ -388,7 +388,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, loadTrades, handleAuthExpired]);
+  }, [accessToken]);
 
   // Compute holdings & portfolio summary with dividends and Avanza courtage fees
   const { holdings, summary } = useMemo(
