@@ -58,6 +58,9 @@ interface ChartPoint {
   sma50: number | null;
   sma200: number | null;
   rsi14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  macdHist: number | null;
 }
 
 interface MarketChartResponse {
@@ -73,6 +76,9 @@ interface MarketChartResponse {
   latestSma50: number | null;
   latestSma200: number | null;
   latestRsi14: number | null;
+  latestMacd: number | null;
+  latestMacdSignal: number | null;
+  latestMacdHist: number | null;
   points: ChartPoint[];
 }
 
@@ -141,11 +147,17 @@ function computeTechnicalIndicators(closes: number[]): {
   sma50: Array<number | null>;
   sma200: Array<number | null>;
   rsi14: Array<number | null>;
+  macd: Array<number | null>;
+  macdSignal: Array<number | null>;
+  macdHist: Array<number | null>;
 } {
   const n = closes.length;
   const sma50: Array<number | null> = new Array(n).fill(null);
   const sma200: Array<number | null> = new Array(n).fill(null);
   const rsi14: Array<number | null> = new Array(n).fill(null);
+  const macd: Array<number | null> = new Array(n).fill(null);
+  const macdSignal: Array<number | null> = new Array(n).fill(null);
+  const macdHist: Array<number | null> = new Array(n).fill(null);
 
   let sum50 = 0;
   let sum200 = 0;
@@ -193,7 +205,69 @@ function computeTechnicalIndicators(closes: number[]): {
     }
   }
 
-  return { sma50, sma200, rsi14 };
+  // MACD (12, 26, 9)
+  const ema12: Array<number | null> = new Array(n).fill(null);
+  const ema26: Array<number | null> = new Array(n).fill(null);
+  const k12 = 2 / (12 + 1);
+  const k26 = 2 / (26 + 1);
+  const kSignal = 2 / (9 + 1);
+
+  if (n >= 12) {
+    let sum12 = 0;
+    for (let i = 0; i < 12; i++) sum12 += closes[i];
+    ema12[11] = sum12 / 12;
+    for (let i = 12; i < n; i++) {
+      ema12[i] = closes[i] * k12 + ema12[i - 1]! * (1 - k12);
+    }
+  }
+
+  if (n >= 26) {
+    let sum26 = 0;
+    for (let i = 0; i < 26; i++) sum26 += closes[i];
+    ema26[25] = sum26 / 26;
+    for (let i = 26; i < n; i++) {
+      ema26[i] = closes[i] * k26 + ema26[i - 1]! * (1 - k26);
+    }
+  }
+
+  const rawMacd: Array<number | null> = new Array(n).fill(null);
+  for (let i = 25; i < n; i++) {
+    if (ema12[i] !== null && ema26[i] !== null) {
+      rawMacd[i] = ema12[i]! - ema26[i]!;
+      macd[i] = Number(rawMacd[i]!.toFixed(4));
+    }
+  }
+
+  // Signal line (9-period EMA of MACD)
+  const validMacdIndices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (rawMacd[i] !== null) validMacdIndices.push(i);
+  }
+
+  if (validMacdIndices.length >= 9) {
+    const firstSigIdx = validMacdIndices[8];
+    let sumSig = 0;
+    for (let j = 0; j <= 8; j++) {
+      sumSig += rawMacd[validMacdIndices[j]]!;
+    }
+    const signalArr: Array<number | null> = new Array(n).fill(null);
+    let prevSignal = sumSig / 9;
+    signalArr[firstSigIdx] = prevSignal;
+    macdSignal[firstSigIdx] = Number(prevSignal.toFixed(4));
+    macdHist[firstSigIdx] = Number((rawMacd[firstSigIdx]! - prevSignal).toFixed(4));
+
+    for (let idx = 9; idx < validMacdIndices.length; idx++) {
+      const i = validMacdIndices[idx];
+      const val = rawMacd[i]!;
+      const sig = val * kSignal + prevSignal * (1 - kSignal);
+      prevSignal = sig;
+      signalArr[i] = sig;
+      macdSignal[i] = Number(sig.toFixed(4));
+      macdHist[i] = Number((val - sig).toFixed(4));
+    }
+  }
+
+  return { sma50, sma200, rsi14, macd, macdSignal, macdHist };
 }
 
 async function fetchYahooQuote(symbol: string): Promise<MarketQuoteResponse | null> {
@@ -377,14 +451,17 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
       });
     }
 
-    // Compute true SMA50, SMA200, and RSI14 across full lookback history before slicing
-    const { sma50, sma200, rsi14 } = computeTechnicalIndicators(allRaw.map((p) => p.close));
+    // Compute true SMA50, SMA200, RSI14, and MACD across full lookback history before slicing
+    const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(allRaw.map((p) => p.close));
 
     const enrichedAll: ChartPoint[] = allRaw.map((p, idx) => ({
       ...p,
       sma50: sma50[idx],
       sma200: sma200[idx],
       rsi14: rsi14[idx],
+      macd: macd[idx],
+      macdSignal: macdSignal[idx],
+      macdHist: macdHist[idx],
     }));
 
     // Slice to requested display range while keeping indicators populated from bar 0
@@ -431,6 +508,9 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
       latestSma50: latestPoint?.sma50 ?? null,
       latestSma200: latestPoint?.sma200 ?? null,
       latestRsi14: latestPoint?.rsi14 ?? null,
+      latestMacd: latestPoint?.macd ?? null,
+      latestMacdSignal: latestPoint?.macdSignal ?? null,
+      latestMacdHist: latestPoint?.macdHist ?? null,
       points,
     };
 

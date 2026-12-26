@@ -156,6 +156,9 @@ export async function fetchMarketChart(symbol: string, range: ChartRange): Promi
       sma50: Number((priceVal * 0.998).toFixed(2)),
       sma200: Number((priceVal * 0.985).toFixed(2)),
       rsi14: Number((50 + Math.sin(i) * 15).toFixed(2)),
+      macd: Number((Math.sin(i * 0.3) * 2).toFixed(2)),
+      macdSignal: Number((Math.sin(i * 0.3 - 0.2) * 1.8).toFixed(2)),
+      macdHist: Number((Math.sin(i * 0.3) * 0.4).toFixed(2)),
     };
   });
 
@@ -172,6 +175,9 @@ export async function fetchMarketChart(symbol: string, range: ChartRange): Promi
     latestSma50: points[points.length - 1].sma50,
     latestSma200: points[points.length - 1].sma200,
     latestRsi14: points[points.length - 1].rsi14,
+    latestMacd: points[points.length - 1].macd,
+    latestMacdSignal: points[points.length - 1].macdSignal,
+    latestMacdHist: points[points.length - 1].macdHist,
     points,
   };
 }

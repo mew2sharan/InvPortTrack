@@ -122,9 +122,41 @@ export function MarketTrendsView({
 
   return (
     <div className="space-y-6">
-      {/* Live Market Benchmarks Strip */}
-      <section className="grid grid-cols-2 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white lg:grid-cols-4 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#09090b]">
-        {BENCHMARKS.map((bm, idx) => {
+      {/* Live Market Benchmarks / Portfolio Summary Comparison Strip */}
+      <section className="grid grid-cols-1 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-2 lg:grid-cols-3 lg:divide-x lg:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#09090b]">
+        {/* Portfolio Overview Card */}
+        <div className="p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-600 dark:text-slate-300">My Portfolio</span>
+            <span className="font-mono text-[11px] text-blue-500 font-semibold">Total Value</span>
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+            <span className="text-base font-bold text-slate-900 dark:text-white">
+              {formatCurrency(holdings.reduce((acc, h) => acc + h.marketValue, 0))}
+            </span>
+            <span
+              className={`text-xs font-medium ${
+                holdings.reduce((acc, h) => acc + h.dayChange, 0) >= 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {holdings.reduce((acc, h) => acc + h.dayChange, 0) >= 0 ? '▲' : '▼'}{' '}
+              {formatPercent(
+                holdings.reduce((acc, h) => acc + h.marketValue, 0) > 0
+                  ? (holdings.reduce((acc, h) => acc + h.dayChange, 0) /
+                      (holdings.reduce((acc, h) => acc + h.marketValue, 0) -
+                        holdings.reduce((acc, h) => acc + h.dayChange, 0))) *
+                      100
+                  : 0
+              )}
+            </span>
+          </div>
+        </div>
+
+        {/* S&P 500 Benchmark Card */}
+        {(() => {
+          const bm = BENCHMARKS[0];
           const q = quotes[bm.symbol];
           const pos = (q?.change ?? 0) >= 0;
           const isSelected = activeSymbol === bm.symbol;
@@ -134,8 +166,8 @@ export function MarketTrendsView({
               type="button"
               onClick={() => onSelectSymbol(bm.symbol)}
               className={`p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
-                idx % 2 === 1 ? 'border-l border-slate-200 lg:border-l-0 dark:border-slate-800' : ''
-              } ${isSelected ? 'bg-blue-50/50 dark:bg-blue-950/20' : ''}`}
+                isSelected ? 'bg-blue-50/50 dark:bg-blue-950/20' : ''
+              }`}
             >
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-600 dark:text-slate-300">{bm.label}</span>
@@ -159,7 +191,46 @@ export function MarketTrendsView({
               </div>
             </button>
           );
-        })}
+        })()}
+
+        {/* NASDAQ Benchmark Card */}
+        {(() => {
+          const bm = BENCHMARKS[1];
+          const q = quotes[bm.symbol];
+          const pos = (q?.change ?? 0) >= 0;
+          const isSelected = activeSymbol === bm.symbol;
+          return (
+            <button
+              key={bm.symbol}
+              type="button"
+              onClick={() => onSelectSymbol(bm.symbol)}
+              className={`p-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                isSelected ? 'bg-blue-50/50 dark:bg-blue-950/20' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-600 dark:text-slate-300">{bm.label}</span>
+                <span className="font-mono text-[11px] text-slate-400">{bm.symbol}</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {q ? formatCurrency(q.price, q.currency) : '—'}
+                </span>
+                {q && (
+                  <span
+                    className={`text-xs font-medium ${
+                      pos
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {pos ? '▲' : '▼'} {formatPercent(q.changePercent)}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })()}
       </section>
 
       {/* Main Interactive Chart Panel */}

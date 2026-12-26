@@ -97,6 +97,7 @@ export function StockTechnicalChart({
   const [showAvgLine, setShowAvgLine] = useState(true);
   const [showTrades, setShowTrades] = useState(true);
   const [showRsi, setShowRsi] = useState(showRsiPanel);
+  const [showMacd, setShowMacd] = useState(false);
 
   const currency = chartData.currency || holding?.currency || 'USD';
   const isPositive = chartData.change >= 0;
@@ -262,6 +263,24 @@ export function StockTechnicalChart({
             <span>RSI14</span>
             <span className={`tabular-nums font-semibold ${rsiStatusColor}`}>
               {latestRsi !== null ? `${latestRsi.toFixed(1)}` : '—'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMacd((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+              showMacd
+                ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                : 'border-slate-200 text-slate-400 dark:border-slate-800 dark:text-slate-500'
+            }`}
+          >
+            <span className="h-0.5 w-2.5 bg-indigo-500" />
+            <span>MACD</span>
+            <span className="tabular-nums font-semibold">
+              {chartData.points[chartData.points.length - 1]?.macd !== undefined && chartData.points[chartData.points.length - 1]?.macd !== null
+                ? chartData.points[chartData.points.length - 1]?.macd!.toFixed(2)
+                : '—'}
             </span>
           </button>
 
@@ -538,6 +557,81 @@ export function StockTechnicalChart({
                   isAnimationActive={false}
                 />
               </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
+
+      {/* Synchronized MACD (12, 26, 9) Sub-Panel */}
+      {showMacd && (
+        <div className="mt-4 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <div className="mb-1 flex items-center justify-between text-[11px]">
+            <span className="font-medium text-slate-500 dark:text-slate-400">
+              MACD (12, 26, 9) · Moving Average Convergence Divergence
+            </span>
+            <span className="font-mono font-medium tabular-nums text-indigo-500">
+              {chartData.points[chartData.points.length - 1]?.macd !== undefined && chartData.points[chartData.points.length - 1]?.macd !== null
+                ? `MACD: ${chartData.points[chartData.points.length - 1]?.macd!.toFixed(2)} | Sig: ${chartData.points[chartData.points.length - 1]?.macdSignal?.toFixed(2) ?? '—'}`
+                : '—'}
+            </span>
+          </div>
+          <div className="h-[104px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart
+                data={enrichedRows}
+                syncId={syncId}
+                margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                <XAxis dataKey="date" hide />
+                <YAxis
+                  orientation="right"
+                  width={78}
+                  tick={{ fill: axisColor, fontSize: 10, fontFamily: 'IBM Plex Mono' }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <ReferenceLine y={0} stroke={axisColor} strokeDasharray="3 3" strokeOpacity={0.6} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                    borderColor: darkMode ? '#334155' : '#e2e8f0',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontFamily: 'IBM Plex Mono',
+                    color: darkMode ? '#f1f5f9' : '#0f172a',
+                  }}
+                  formatter={(val: any, name: any) => [
+                    typeof val === 'number' ? val.toFixed(2) : '—',
+                    String(name) === 'macd' ? 'MACD' : String(name) === 'macdSignal' ? 'Signal' : 'Histogram',
+                  ]}
+                />
+                <Bar
+                  dataKey="macdHist"
+                  fill="#6366f1"
+                  opacity={0.65}
+                  radius={[1, 1, 0, 0]}
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="macd"
+                  stroke="#3b82f6"
+                  strokeWidth={1.6}
+                  dot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="macdSignal"
+                  stroke="#f97316"
+                  strokeWidth={1.5}
+                  dot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              </ComposedChart>
             </ResponsiveContainer>
           </div>
         </div>

@@ -73,6 +73,9 @@ export interface ChartPoint {
   sma50: number | null;
   sma200: number | null;
   rsi14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  macdHist: number | null;
 }
 
 export type ChartRange = '1mo' | '3mo' | '6mo' | '1y' | '5y';
@@ -90,6 +93,9 @@ export interface MarketChartData {
   latestSma50: number | null;
   latestSma200: number | null;
   latestRsi14: number | null;
+  latestMacd: number | null;
+  latestMacdSignal: number | null;
+  latestMacdHist: number | null;
   points: ChartPoint[];
 }
 
