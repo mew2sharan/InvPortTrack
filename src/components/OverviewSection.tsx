@@ -30,6 +30,7 @@ import {
   formatShares,
   formatSignedCurrency,
   inferSectorForTicker,
+  inferCountryForTicker,
 } from '../utils/portfolioMath';
 import { Sparkline } from './Sparkline';
 
@@ -215,6 +216,38 @@ export function OverviewSection({
       .sort((a, b) => b.value - a.value);
   }, [holdings]);
 
+  const countryData = useMemo(() => {
+    if (holdings.length === 0) return [];
+    const map = new Map<string, number>();
+    let totalVal = 0;
+    for (const h of holdings) {
+      const country = inferCountryForTicker(h.ticker, h.currency);
+      const prev = map.get(country) || 0;
+      map.set(country, prev + h.marketValue);
+      totalVal += h.marketValue;
+    }
+    const COUNTRY_COLORS = [
+      '#2563eb',
+      '#10b981',
+      '#f59e0b',
+      '#6366f1',
+      '#06b6d4',
+      '#ec4899',
+      '#84cc16',
+      '#a855f7',
+      '#f97316',
+      '#14b8a6',
+    ];
+    return Array.from(map.entries())
+      .map(([name, value], i) => ({
+        name,
+        value: Number(value.toFixed(2)),
+        weight: totalVal > 0 ? (value / totalVal) * 100 : 0,
+        color: COUNTRY_COLORS[i % COUNTRY_COLORS.length],
+      }))
+      .sort((a, b) => b.value - a.value);
+  }, [holdings]);
+
   const isDayPositive = summary.dayChange >= 0;
   const isUnrealizedPositive = summary.unrealizedPnl >= 0;
   const isRealizedPositive = summary.realizedPnl >= 0;
@@ -342,186 +375,187 @@ export function OverviewSection({
         </div>
       </section>
 
-      {/* Main Split: Real-Time Market Trends Chart (8 cols) + Allocation Breakdown (4 cols) */}
-      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800 dark:bg-[#09090b]">
-          <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-slate-800">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                  Market Trends
-                </h2>
-                <span className="text-xs text-slate-400" aria-hidden="true">
-                  /
+      {/* Real-Time Market Trends Chart (Full Width) */}
+      <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-slate-800">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Market Trends
+              </h2>
+              <span className="text-xs text-slate-400" aria-hidden="true">
+                /
+              </span>
+              <span className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
+                {selectedSymbol === '^GSPC'
+                  ? 'S&P 500'
+                  : selectedSymbol === '^IXIC'
+                    ? 'NASDAQ'
+                    : selectedSymbol}
+              </span>
+              {chartData?.name && (
+                <span className="max-w-[240px] truncate text-xs text-slate-500 dark:text-slate-400">
+                  · {chartData.name}
                 </span>
-                <span className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
-                  {selectedSymbol === '^GSPC'
-                    ? 'S&P 500'
-                    : selectedSymbol === '^IXIC'
-                      ? 'NASDAQ'
-                      : selectedSymbol}
-                </span>
-                {chartData?.name && (
-                  <span className="max-w-[240px] truncate text-xs text-slate-500 dark:text-slate-400">
-                    · {chartData.name}
-                  </span>
-                )}
-              </div>
-
-              {chartData ? (
-                <div className="mt-2 flex flex-wrap items-baseline gap-3">
-                  <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
-                    {formatCurrency(chartData.price, chartData.currency)}
-                  </span>
-                  <span
-                    className={`font-mono text-xs font-medium tabular-nums ${
-                      isChartPositive
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {isChartPositive ? '▲' : '▼'} {formatSignedCurrency(chartData.change, chartData.currency)} (
-                    {formatPercent(chartData.changePercent)}) · {chartRange.toUpperCase()}
-                  </span>
-                </div>
-              ) : (
-                <div className="mt-2 h-8 w-44 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
-                {QUICK_RANGES.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setChartRange(r.id)}
-                    className={`rounded px-2.5 py-1 font-mono text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      chartRange === r.id
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => onInspectTicker(selectedSymbol)}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                Full Chart
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Quick instrument switcher */}
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            {chartSymbols.map((item) => {
-              const active = selectedSymbol === item.symbol;
-              const q = quotes[item.symbol];
-              const pos = (q?.changePercent ?? 0) >= 0;
-              return (
-                <button
-                  key={item.symbol}
-                  type="button"
-                  onClick={() => setSelectedSymbol(item.symbol)}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-blue-600 bg-blue-600/10 font-semibold text-blue-700 dark:border-blue-500 dark:bg-blue-500/15 dark:text-blue-300'
-                      : 'border-slate-200 bg-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'
+            {chartData ? (
+              <div className="mt-2 flex flex-wrap items-baseline gap-3">
+                <span className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">
+                  {formatCurrency(chartData.price, chartData.currency)}
+                </span>
+                <span
+                  className={`font-mono text-xs font-medium tabular-nums ${
+                    isChartPositive
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
-                  <span>{item.label}</span>
-                  {q && (
-                    <span
-                      className={
-                        pos
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }
-                    >
-                      {formatPercent(q.changePercent)}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-4 h-[270px] w-full">
-            {loadingChart && !chartData ? (
-              <div className="flex h-full items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                Loading real-time market trend series...
+                  {isChartPositive ? '▲' : '▼'} {formatSignedCurrency(chartData.change, chartData.currency)} (
+                  {formatPercent(chartData.changePercent)}) · {chartRange.toUpperCase()}
+                </span>
               </div>
-            ) : chartData && chartData.points.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="overviewTrendGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor={strokeColor} stopOpacity={0.22} />
-                      <stop offset="95%" stopColor={strokeColor} stopOpacity={0.0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
-                    tickLine={false}
-                    axisLine={false}
-                    minTickGap={34}
-                  />
-                  <YAxis
-                    domain={['auto', 'auto']}
-                    orientation="right"
-                    tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
-                    tickLine={false}
-                    axisLine={false}
-                    width={64}
-                    tickFormatter={(v: number | string) => `$${Number(v).toFixed(Number(v) >= 1000 ? 0 : 2)}`}
-                  />
-                  <ReferenceLine
-                    y={chartData.previousClose}
-                    stroke={axisColor}
-                    strokeDasharray="4 4"
-                    strokeOpacity={0.6}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: darkMode ? '#0f172a' : '#ffffff',
-                      borderColor: darkMode ? '#334155' : '#e2e8f0',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      fontFamily: 'IBM Plex Mono',
-                      color: darkMode ? '#f1f5f9' : '#0f172a',
-                    }}
-                    formatter={(val: any) => [formatCurrency(Number(val), chartData.currency), 'Close']}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="close"
-                    stroke={strokeColor}
-                    strokeWidth={2}
-                    fill="url(#overviewTrendGrad)"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
             ) : (
-              <div className="flex h-full flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">
-                <TrendingUp className="h-6 w-6 text-slate-400" />
-                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                  No historical candles returned for {selectedSymbol}.
-                </p>
-              </div>
+              <div className="mt-2 h-8 w-44 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
             )}
           </div>
-        </section>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+              {QUICK_RANGES.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setChartRange(r.id)}
+                  className={`rounded px-2.5 py-1 font-mono text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    chartRange === r.id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => onInspectTicker(selectedSymbol)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              Full Chart
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Quick instrument switcher */}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {chartSymbols.map((item) => {
+            const active = selectedSymbol === item.symbol;
+            const q = quotes[item.symbol];
+            const pos = (q?.changePercent ?? 0) >= 0;
+            return (
+              <button
+                key={item.symbol}
+                type="button"
+                onClick={() => setSelectedSymbol(item.symbol)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-blue-600 bg-blue-600/10 font-semibold text-blue-700 dark:border-blue-500 dark:bg-blue-500/15 dark:text-blue-300'
+                    : 'border-slate-200 bg-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                <span>{item.label}</span>
+                {q && (
+                  <span
+                    className={
+                      pos
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }
+                  >
+                    {formatPercent(q.changePercent)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 h-[300px] w-full">
+          {loadingChart && !chartData ? (
+            <div className="flex h-full items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              Loading real-time market trend series...
+            </div>
+          ) : chartData && chartData.points.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="overviewTrendGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={strokeColor} stopOpacity={0.22} />
+                    <stop offset="95%" stopColor={strokeColor} stopOpacity={0.0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tickLine={false}
+                  axisLine={false}
+                  minTickGap={34}
+                />
+                <YAxis
+                  domain={['auto', 'auto']}
+                  orientation="right"
+                  tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={64}
+                  tickFormatter={(v: number | string) => `$${Number(v).toFixed(Number(v) >= 1000 ? 0 : 2)}`}
+                />
+                <ReferenceLine
+                  y={chartData.previousClose}
+                  stroke={axisColor}
+                  strokeDasharray="4 4"
+                  strokeOpacity={0.6}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                    borderColor: darkMode ? '#334155' : '#e2e8f0',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    fontFamily: 'IBM Plex Mono',
+                    color: darkMode ? '#f1f5f9' : '#0f172a',
+                  }}
+                  formatter={(val: any) => [formatCurrency(Number(val), chartData.currency), 'Close']}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="close"
+                  stroke={strokeColor}
+                  strokeWidth={2}
+                  fill="url(#overviewTrendGrad)"
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">
+              <TrendingUp className="h-6 w-6 text-slate-400" />
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                No historical candles returned for {selectedSymbol}.
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 3-Column Breakdown Row: Allocation, Sector Breakdown, Country Breakdown */}
+      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-3">
         {/* Portfolio Allocation */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#09090b]">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -619,7 +653,7 @@ export function OverviewSection({
         </section>
 
         {/* Sector Breakdown */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 lg:col-span-3 dark:border-slate-800 dark:bg-[#09090b]">
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
@@ -673,6 +707,86 @@ export function OverviewSection({
 
               <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 max-h-48 overflow-y-auto pr-1 dark:border-slate-800">
                 {sectorData.map((item) => (
+                  <div key={item.name} className="flex items-center justify-between text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {formatCurrency(item.value)}
+                      </span>
+                      <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
+                        {item.weight.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Country Breakdown */}
+        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Country Breakdown
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Exposure by geography
+              </p>
+            </div>
+          </div>
+
+          {countryData.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                No country exposure
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-1 flex-col justify-between">
+              <div className="mx-auto h-[175px] w-full max-w-[220px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={countryData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={52}
+                      outerRadius={78}
+                      paddingAngle={2}
+                      stroke="none"
+                      isAnimationActive={false}
+                    >
+                      {countryData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+                        borderColor: darkMode ? '#334155' : '#e2e8f0',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        fontFamily: 'IBM Plex Mono',
+                        color: darkMode ? '#f1f5f9' : '#0f172a',
+                      }}
+                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 max-h-48 overflow-y-auto pr-1 dark:border-slate-800">
+                {countryData.map((item) => (
                   <div key={item.name} className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2 min-w-0">
                       <span

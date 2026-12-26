@@ -392,3 +392,19 @@ export function inferSectorForTicker(ticker: string, name = ''): string {
   return sectors[sum % sectors.length];
 }
 
+
+export function inferCountryForTicker(ticker: string, currency: string): string {
+  const t = ticker.toUpperCase();
+  if (t.endsWith('.ST')) return 'Sweden';
+  if (t.endsWith('.AS') || t.endsWith('.HE') || t.endsWith('.PA') || t.endsWith('.DE')) return 'Europe';
+  if (t.endsWith('.L')) return 'United Kingdom';
+  if (t.endsWith('.TO')) return 'Canada';
+  if (t.endsWith('.CO') || t.endsWith('.OL')) return 'Nordic / Europe';
+  if (currency === 'SEK') return 'Sweden';
+  if (currency === 'EUR') return 'Europe';
+  if (currency === 'GBP') return 'United Kingdom';
+  if (currency === 'CAD') return 'Canada';
+  if (currency === 'NOK' || currency === 'DKK') return 'Nordic / Europe';
+  if (currency === 'CHF') return 'Switzerland';
+  return 'United States';
+}
