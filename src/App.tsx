@@ -511,7 +511,7 @@ export default function App() {
         setAlertEvents((prev) => [...newlyTriggered, ...prev].slice(0, 60));
       }
     },
-    [holdings, globalMoveEnabled, globalMoveThreshold, alertRules, soundEnabled, pushToast]
+    [globalMoveEnabled, globalMoveThreshold, alertRules, soundEnabled, pushToast]
   );
 
   const refreshQuotes = useCallback(async () => {
