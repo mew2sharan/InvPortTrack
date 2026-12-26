@@ -137,28 +137,54 @@ export async function fetchMarketChart(symbol: string, range: ChartRange): Promi
     } catch {}
   }
 
-  // Fallback chart generation for static hosting
+  // Fallback chart generation for static hosting or API failure respecting range
   const baseQ = generateFallbackQuote(upper);
-  const count = 50;
+  const countMap: Record<ChartRange, number> = {
+    '1mo': 30,
+    '3mo': 65,
+    '6mo': 120,
+    '1y': 250,
+    '5y': 500,
+  };
+  const count = countMap[range] || 30;
+  const daysPerPoint =
+    range === '1mo'
+      ? 1
+      : range === '3mo'
+        ? 1.4
+        : range === '6mo'
+          ? 1.5
+          : range === '1y'
+            ? 1.46
+            : 3.65;
+
   const points = Array.from({ length: count }, (_, i) => {
     const progress = i / count;
-    const priceVal = baseQ.price * (0.95 + progress * 0.06 + Math.sin(i * 0.5) * 0.015);
-    const ts = Date.now() - (count - i) * 86400000;
+    const priceVal =
+      baseQ.price *
+      (0.88 +
+        progress * 0.12 +
+        Math.sin(i * 0.4 + upper.charCodeAt(0)) * 0.03 * (range === '5y' ? 2.5 : 1));
+    const ts = Date.now() - (count - i) * daysPerPoint * 86400000;
     return {
       timestamp: ts,
       isoDate: new Date(ts).toISOString().slice(0, 10),
-      date: new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      date: new Date(ts).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(range === '5y' ? { year: '2-digit' } : {}),
+      }),
       open: Number((priceVal * 0.995).toFixed(2)),
       high: Number((priceVal * 1.01).toFixed(2)),
       low: Number((priceVal * 0.99).toFixed(2)),
       close: Number(priceVal.toFixed(2)),
-      volume: 1000000,
+      volume: Math.round(1000000 * (0.8 + Math.random() * 0.5)),
       sma50: Number((priceVal * 0.998).toFixed(2)),
       sma200: Number((priceVal * 0.985).toFixed(2)),
-      rsi14: Number((50 + Math.sin(i) * 15).toFixed(2)),
-      macd: Number((Math.sin(i * 0.3) * 2).toFixed(2)),
-      macdSignal: Number((Math.sin(i * 0.3 - 0.2) * 1.8).toFixed(2)),
-      macdHist: Number((Math.sin(i * 0.3) * 0.4).toFixed(2)),
+      rsi14: Number((45 + Math.sin(i * 0.6) * 22).toFixed(2)),
+      macd: Number((Math.sin(i * 0.3) * 2.5).toFixed(2)),
+      macdSignal: Number((Math.sin(i * 0.3 - 0.2) * 2.1).toFixed(2)),
+      macdHist: Number((Math.sin(i * 0.3) * 0.5).toFixed(2)),
     };
   });
 
