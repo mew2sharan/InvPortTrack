@@ -637,7 +637,7 @@ async function createServer() {
 
     const fetchDivForSymbol = async (symbol: string) => {
       try {
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d&events=div`;
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5y&interval=1d&events=div`;
         const response = await fetch(url, { headers: YAHOO_HEADERS });
         if (!response.ok) return null;
         const json = (await response.json()) as any;
@@ -676,7 +676,7 @@ async function createServer() {
           yieldPercent,
           lastExDate: last?.date || null,
           lastAmount: last?.amount || 0,
-          payouts: payouts.slice(-12).map((p) => ({ date: p.date, amount: p.amount })),
+          payouts: payouts.slice(-60).map((p) => ({ date: p.date, amount: p.amount })),
         };
       } catch {
         return null;

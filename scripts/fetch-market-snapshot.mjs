@@ -189,7 +189,7 @@ async function fetchSymbol(symbol) {
             yieldPercent,
             lastExDate: lastDiv?.date || null,
             lastAmount: lastDiv?.amount || 0,
-            payouts: divEvents.slice(-8).map((d) => [d.date, d.amount]),
+            payouts: divEvents.slice(-60).map((d) => [d.date, d.amount]),
           }
         : null;
 

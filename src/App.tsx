@@ -35,7 +35,6 @@ import {
   DEFAULT_COLUMN_MAP,
   DEFAULT_HEADERS,
   DIVIDEND_TAB_NAME,
-  appendDividendToSheet,
   appendDividendsBatchToSheet,
   appendTradeToSheet,
   createPortfolioSpreadsheet,
@@ -45,7 +44,6 @@ import {
   getSpreadsheetMetadata,
   readDividendsFromSheet,
   readTradesFromSheet,
-  updateDividendInSheet,
   updateTradeInSheet,
 } from './services/googleSheets';
 import { fetchMarketQuotes } from './services/marketApi';
@@ -300,75 +298,35 @@ export default function App() {
     }
   };
 
-  const handleAppendDividend = async (dividendInput: Omit<DividendRecord, 'rowIndex'>) => {
-    if (!accessToken || !connectedSheet) return;
-    let targetTabName = dividendTab?.title || DIVIDEND_TAB_NAME;
-    if (!dividendTab) {
-      try {
-        await ensureDividendsTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs);
+  const handleAutoSyncDividends = useCallback(
+    async (records: Array<Omit<DividendRecord, 'rowIndex'>>) => {
+      if (!accessToken || !connectedSheet || records.length === 0) return;
+      let targetTabName = dividendTab?.title || DIVIDEND_TAB_NAME;
+      if (!dividendTab) {
+        const ensured = await ensureDividendsTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs);
         const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
         setConnectedSheet((prev) => (prev ? { ...prev, tabs: meta.tabs } : prev));
-      } catch {}
-    }
-    try {
-      await appendDividendToSheet(accessToken, connectedSheet.spreadsheetId, targetTabName, dividendInput);
-      await loadTrades(accessToken, connectedSheet);
-      pushToast('Dividend Recorded', `${formatCurrency(dividendInput.netAmount, dividendInput.currency)} from ${dividendInput.ticker} logged.`, 'gain');
-    } catch (err: any) {
-      if (err?.name === 'AuthExpiredError') {
-        handleAuthExpired();
-        return;
+        targetTabName = ensured.tab.title || DIVIDEND_TAB_NAME;
       }
-      pushToast('Failed to Log Dividend', err?.message || 'Google Sheets API error.', 'loss');
-    }
-  };
-
-  const handleAppendDividendsBatch = async (records: Array<Omit<DividendRecord, 'rowIndex'>>) => {
-    if (!accessToken || !connectedSheet || records.length === 0) return;
-    let targetTabName = dividendTab?.title || DIVIDEND_TAB_NAME;
-    if (!dividendTab) {
       try {
-        await ensureDividendsTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs);
-        const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
-        setConnectedSheet((prev) => (prev ? { ...prev, tabs: meta.tabs } : prev));
-        targetTabName = meta.tabs.find((t) => /dividend/i.test(t.title))?.title || DIVIDEND_TAB_NAME;
-      } catch {}
-    }
-    try {
-      await appendDividendsBatchToSheet(accessToken, connectedSheet.spreadsheetId, targetTabName, records);
-      await loadTrades(accessToken, connectedSheet);
-      pushToast(
-        'Dividends Tab Synced',
-        `Saved ${records.length} upcoming 12-month dividend projections to "${targetTabName}".`,
-        'gain'
-      );
-    } catch (err: any) {
-      if (err?.name === 'AuthExpiredError') {
-        handleAuthExpired();
-        return;
+        await appendDividendsBatchToSheet(accessToken, connectedSheet.spreadsheetId, targetTabName, records);
+        await loadTrades(accessToken, connectedSheet);
+        pushToast(
+          'Dividends Auto-Synced',
+          `Recorded ${records.length} historical dividend payout${records.length === 1 ? '' : 's'} in "${targetTabName}".`,
+          'gain'
+        );
+      } catch (err: any) {
+        if (err?.name === 'AuthExpiredError') {
+          handleAuthExpired();
+          return;
+        }
+        pushToast('Failed to Sync Dividends', err?.message || 'Google Sheets API error.', 'loss');
+        throw err;
       }
-      pushToast('Failed to Sync Dividends', err?.message || 'Google Sheets API error.', 'loss');
-    }
-  };
-
-  const handleUpdateDividend = async (dividend: DividendRecord) => {
-    if (!accessToken || !connectedSheet || !dividendTab) return;
-    try {
-      await updateDividendInSheet(accessToken, connectedSheet.spreadsheetId, dividendTab.title, dividend);
-      await loadTrades(accessToken, connectedSheet);
-      pushToast(
-        'Dividend Updated',
-        `${dividend.ticker} marked as ${dividend.status === 'UPCOMING' ? 'Upcoming' : 'Received'}.`,
-        'gain'
-      );
-    } catch (err: any) {
-      if (err?.name === 'AuthExpiredError') {
-        handleAuthExpired();
-        return;
-      }
-      pushToast('Failed to Update Dividend', err?.message || 'Google Sheets API error.', 'loss');
-    }
-  };
+    },
+    [accessToken, connectedSheet, dividendTab, loadTrades, pushToast, handleAuthExpired]
+  );
 
   const handleDeleteDividend = async (dividend: DividendRecord) => {
     if (!accessToken || !connectedSheet || !dividendTab) return;
@@ -1243,13 +1201,12 @@ export default function App() {
             <DividendHistoryView
               dividends={dividends}
               holdings={holdings}
+              trades={trades}
               loading={loadingSheet}
               connectedSheet={connectedSheet}
               hasDividendsTab={hasDividendsTab}
               onEnsureDividendsTab={handleEnsureDividendsTab}
-              onAppendDividend={handleAppendDividend}
-              onAppendDividendsBatch={handleAppendDividendsBatch}
-              onUpdateDividend={handleUpdateDividend}
+              onAutoSyncDividends={handleAutoSyncDividends}
               onDeleteDividend={handleDeleteDividend}
               onRequestConfirm={setConfirmRequest}
             />
