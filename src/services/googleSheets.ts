@@ -7,6 +7,8 @@ import {
   SheetTabInfo,
   Trade,
   TradeType,
+  WatchlistAssetType,
+  WatchlistItem,
 } from '../types/portfolio';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
 import {
@@ -63,6 +65,16 @@ export const FUND_HEADERS = [
   'Currency',
   'ExpenseRatio',
   'Fees',
+  'Notes',
+];
+export const WATCHLIST_TAB_NAME = 'Watchlist';
+export const WATCHLIST_HEADERS = [
+  'Stock Name',
+  'Ticker',
+  'AssetType',
+  'Exchange',
+  'Currency',
+  'AddedAt',
   'Notes',
 ];
 
@@ -233,6 +245,12 @@ export async function createPortfolioSpreadsheet(
             gridProperties: { frozenRowCount: 1 },
           },
         },
+        {
+          properties: {
+            title: WATCHLIST_TAB_NAME,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
       ],
     }),
   });
@@ -242,16 +260,19 @@ export async function createPortfolioSpreadsheet(
   const secondSheet = created.sheets?.[1]?.properties;
   const thirdSheet = created.sheets?.[2]?.properties;
   const fourthSheet = created.sheets?.[3]?.properties;
+  const fifthSheet = created.sheets?.[4]?.properties;
   const tabName = String(firstSheet?.title || cleanTab);
   const sheetId = Number(firstSheet?.sheetId ?? 0);
   const dividendSheetId = Number(secondSheet?.sheetId ?? 1);
   const mutualFundsSheetId = Number(thirdSheet?.sheetId ?? 2);
   const etfsSheetId = Number(fourthSheet?.sheetId ?? 3);
+  const watchlistSheetId = Number(fifthSheet?.sheetId ?? 4);
 
   await initializeTabHeaders(accessToken, spreadsheetId, tabName);
   await initializeDividendHeaders(accessToken, spreadsheetId, DIVIDEND_TAB_NAME);
   await initializeFundHeaders(accessToken, spreadsheetId, MUTUAL_FUNDS_TAB_NAME);
   await initializeFundHeaders(accessToken, spreadsheetId, ETFS_TAB_NAME);
+  await initializeWatchlistHeaders(accessToken, spreadsheetId, WATCHLIST_TAB_NAME);
 
   // Apply clean bold header styling so all tabs are immediately readable
   try {
@@ -334,6 +355,24 @@ export async function createPortfolioSpreadsheet(
                 fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
               },
             },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: watchlistSheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: WATCHLIST_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.98, green: 0.96, blue: 0.91 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
           ],
         }),
       }
@@ -372,6 +411,12 @@ export async function createPortfolioSpreadsheet(
         title: ETFS_TAB_NAME,
         rowCount: Number(fourthSheet?.gridProperties?.rowCount ?? 1000),
         columnCount: Number(fourthSheet?.gridProperties?.columnCount ?? 26),
+      },
+      {
+        sheetId: watchlistSheetId,
+        title: WATCHLIST_TAB_NAME,
+        rowCount: Number(fifthSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(fifthSheet?.gridProperties?.columnCount ?? 26),
       },
     ],
   };
@@ -1425,6 +1470,292 @@ export async function updateFundInSheet(
 }
 
 export async function deleteFundFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetId: number,
+  rowIndex: number
+): Promise<void> {
+  await deleteTradeFromSheet(accessToken, spreadsheetId, sheetId, rowIndex);
+}
+
+export async function initializeWatchlistHeaders(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName = WATCHLIST_TAB_NAME
+): Promise<void> {
+  const lastCol = colIndexToLetter(WATCHLIST_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [WATCHLIST_HEADERS],
+      }),
+    }
+  );
+}
+
+export async function ensureWatchlistTab(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTabs: SheetTabInfo[] = []
+): Promise<{ tab: SheetTabInfo; created: boolean; tabs: SheetTabInfo[] }> {
+  // Always check live spreadsheet metadata first so we never collide with a tab created externally
+  let freshTabs = existingTabs;
+  try {
+    const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+    freshTabs = meta.tabs;
+  } catch (err: any) {
+    if (err?.name === 'AuthExpiredError') throw err;
+    // Fall back to existingTabs if metadata refresh transiently failed
+  }
+
+  const existing = freshTabs.find((t) => /watch\s*list/i.test(t.title));
+  if (existing) {
+    // Make sure header row is populated if user created an empty 'Watchlist' tab
+    try {
+      const checkRange = `${escapeTabName(existing.title)}!A1:G1`;
+      const check = await googleFetch<{ values?: string[][] }>(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(checkRange)}`,
+        accessToken
+      );
+      const firstRow = check.values?.[0] || [];
+      if (firstRow.every((c) => !String(c ?? '').trim())) {
+        await initializeWatchlistHeaders(accessToken, spreadsheetId, existing.title);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') throw err;
+    }
+    return { tab: existing, created: false, tabs: freshTabs };
+  }
+
+  const res = await googleFetch<any>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: WATCHLIST_TAB_NAME,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const props = res?.replies?.[0]?.addSheet?.properties;
+  const newTab: SheetTabInfo = {
+    sheetId: Number(props?.sheetId ?? 0),
+    title: String(props?.title || WATCHLIST_TAB_NAME),
+    rowCount: Number(props?.gridProperties?.rowCount ?? 1000),
+    columnCount: Number(props?.gridProperties?.columnCount ?? 26),
+  };
+
+  await initializeWatchlistHeaders(accessToken, spreadsheetId, newTab.title);
+
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId: newTab.sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: WATCHLIST_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.98, green: 0.96, blue: 0.91 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+          ],
+        }),
+      }
+    );
+  } catch {
+    // optional formatting
+  }
+
+  return { tab: newTab, created: true, tabs: [...freshTabs, newTab] };
+}
+
+function normalizeWatchlistAssetType(raw: unknown): WatchlistAssetType {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (s.includes('MUTUAL') || s === 'FUND') return 'MUTUAL_FUND';
+  if (s.includes('ETF')) return 'ETF';
+  return 'STOCK';
+}
+
+export async function readWatchlistFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabs: SheetTabInfo[]
+): Promise<{ items: WatchlistItem[]; tab: SheetTabInfo | null }> {
+  const tab = tabs.find((t) => /watch\s*list/i.test(t.title)) || null;
+  if (!tab) {
+    return { items: [], tab: null };
+  }
+
+  const range = `${escapeTabName(tab.title)}!A1:Z2000`;
+  const data = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const rows = data.values || [];
+  if (rows.length === 0) {
+    return { items: [], tab };
+  }
+
+  const headerRow = rows[0].map((h) => String(h || '').trim().toLowerCase());
+  const hasHeader = headerRow.some(
+    (h) => h.includes('stock') || h.includes('name') || h.includes('ticker') || h.includes('symbol')
+  );
+  const startIdx = hasHeader ? 1 : 0;
+
+  const findCol = (patterns: string[], fallback: number): number => {
+    const found = headerRow.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+    return found !== -1 ? found : fallback;
+  };
+
+  const colName = hasHeader ? findCol(['stock name', 'name', 'company'], 0) : 0;
+  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'code'], 1) : 1;
+  const colType = hasHeader ? findCol(['assettype', 'type', 'category'], 2) : 2;
+  const colExchange = hasHeader ? findCol(['exchange', 'market'], 3) : 3;
+  const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
+  const colAddedAt = hasHeader ? findCol(['added', 'date'], 5) : 5;
+  const colNotes = hasHeader ? findCol(['note', 'memo', 'comment'], 6) : 6;
+
+  const items: WatchlistItem[] = [];
+  for (let i = startIdx; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
+
+    const rawName = normalizeStockName(String(row[colName] ?? ''));
+    const rawTicker = normalizeStockName(String(row[colTicker] ?? '')).toUpperCase();
+    const ticker =
+      rawTicker && looksLikeTicker(rawTicker)
+        ? rawTicker
+        : resolveTickerFromName(rawName) || (looksLikeTicker(rawName) ? rawName.toUpperCase() : '');
+
+    if (!ticker) continue;
+
+    const canonicalName = resolveCanonicalStockName(ticker, {
+      candidateName: rawName && rawName.toUpperCase() !== ticker ? rawName : undefined,
+    });
+    if (canonicalName && canonicalName.toUpperCase() !== ticker) {
+      registerCanonicalStockName(ticker, canonicalName);
+    }
+
+    const assetType = normalizeWatchlistAssetType(row[colType]);
+    const exchange = String(row[colExchange] ?? '').trim() || undefined;
+    const currency = inferCurrencyFromTicker(
+      ticker,
+      String(row[colCurrency] ?? '').trim() || undefined
+    );
+    const addedRaw = String(row[colAddedAt] ?? '').trim();
+    const parsedTime = addedRaw ? Date.parse(addedRaw) : NaN;
+    const addedAt = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+    const notes = String(row[colNotes] ?? '').trim() || undefined;
+
+    items.push({
+      id: `${ticker}-row-${i + 1}`,
+      rowIndex: i + 1,
+      ticker,
+      name: canonicalName || ticker,
+      assetType,
+      exchange,
+      currency,
+      addedAt,
+      notes,
+    });
+  }
+
+  return { items, tab };
+}
+
+function buildWatchlistRowValues(item: Omit<WatchlistItem, 'id' | 'rowIndex'>): (string | number)[] {
+  const sym = item.ticker.trim().toUpperCase();
+  const canonicalName = resolveCanonicalStockName(sym, { candidateName: item.name });
+  if (canonicalName && canonicalName.toUpperCase() !== sym) {
+    registerCanonicalStockName(sym, canonicalName);
+  }
+  return [
+    canonicalName || sym,
+    sym,
+    item.assetType,
+    item.exchange || '',
+    item.currency ? item.currency.toUpperCase() : '',
+    new Date(item.addedAt || Date.now()).toISOString().slice(0, 10),
+    (item.notes || '').trim(),
+  ];
+}
+
+export async function appendWatchlistItemToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  item: Omit<WatchlistItem, 'id' | 'rowIndex'>
+): Promise<void> {
+  const lastCol = colIndexToLetter(WATCHLIST_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: [buildWatchlistRowValues(item)],
+      }),
+    }
+  );
+}
+
+export async function appendWatchlistItemsBatchToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  items: Array<Omit<WatchlistItem, 'id' | 'rowIndex'>>
+): Promise<void> {
+  if (items.length === 0) return;
+  const lastCol = colIndexToLetter(WATCHLIST_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: items.map(buildWatchlistRowValues),
+      }),
+    }
+  );
+}
+
+export async function deleteWatchlistItemFromSheet(
   accessToken: string,
   spreadsheetId: string,
   sheetId: number,

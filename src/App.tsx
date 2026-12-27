@@ -40,21 +40,27 @@ import {
   DEFAULT_COLUMN_MAP,
   DEFAULT_HEADERS,
   DIVIDEND_TAB_NAME,
+  WATCHLIST_TAB_NAME,
   appendDividendsBatchToSheet,
   appendFundToSheet,
   appendTradeToSheet,
+  appendWatchlistItemToSheet,
+  appendWatchlistItemsBatchToSheet,
   createPortfolioSpreadsheet,
   deleteDividendFromSheet,
   deleteFundFromSheet,
   deleteTradeFromSheet,
+  deleteWatchlistItemFromSheet,
   ensureDividendsTab,
   ensureFundTab,
   ensureTradeMetricColumns,
+  ensureWatchlistTab,
   getDefaultFundTabName,
   getSpreadsheetMetadata,
   readDividendsFromSheet,
   readFundsFromSheet,
   readTradesFromSheet,
+  readWatchlistFromSheet,
   updateFundInSheet,
   updateTradeInSheet,
 } from './services/googleSheets';
@@ -170,6 +176,9 @@ export default function App() {
   const [mutualFundsTab, setMutualFundsTab] = useState<SheetTabInfo | null>(null);
   const [etfs, setEtfs] = useState<FundRecord[]>([]);
   const [etfsTab, setEtfsTab] = useState<SheetTabInfo | null>(null);
+  const [sheetWatchlist, setSheetWatchlist] = useState<WatchlistItem[]>([]);
+  const [watchlistTab, setWatchlistTab] = useState<SheetTabInfo | null>(null);
+  const watchlistAutoSyncKeyRef = useRef<string>('');
 
   const [columnMap, setColumnMap] = useState<ColumnMapping>(DEFAULT_COLUMN_MAP);
   const [sheetIsEmpty, setSheetIsEmpty] = useState(false);
@@ -304,11 +313,12 @@ export default function App() {
       setLoadingSheet(true);
       setSheetError(null);
       try {
-        const [tradeRes, divRes, mfRes, etfRes] = await Promise.all([
+        const [tradeRes, divRes, mfRes, etfRes, wlRes] = await Promise.all([
           readTradesFromSheet(token, sheet.spreadsheetId, sheet.tabName),
           readDividendsFromSheet(token, sheet.spreadsheetId, sheet.tabs),
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'MUTUAL_FUND'),
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'ETF'),
+          readWatchlistFromSheet(token, sheet.spreadsheetId, sheet.tabs),
         ]);
         let resolvedTrades = tradeRes.trades;
         const unresolvedNames = Array.from(
@@ -357,6 +367,9 @@ export default function App() {
 
         setEtfs(etfRes.records);
         setEtfsTab(etfRes.tab);
+
+        setSheetWatchlist(wlRes.items);
+        setWatchlistTab(wlRes.tab);
       } catch (err: any) {
         if (err?.name === 'AuthExpiredError') {
           handleAuthExpired();
@@ -416,6 +429,95 @@ export default function App() {
     },
     [accessToken, connectedSheet, dividendTab, loadTrades, pushToast, handleAuthExpired]
   );
+
+  // Auto-ensure the "Watchlist" tab exists and migrate any local watchlist items into the sheet
+  useEffect(() => {
+    if (!accessToken || !connectedSheet || loadingSheet) return;
+    if (activeNav !== 'watchlist' && watchlistItems.length === 0) return;
+
+    const syncKey = `${connectedSheet.spreadsheetId}:${watchlistTab?.sheetId ?? 'none'}:${watchlistItems.length}`;
+    if (watchlistAutoSyncKeyRef.current === syncKey) return;
+    if (watchlistTab && watchlistItems.length === 0) {
+      watchlistAutoSyncKeyRef.current = syncKey;
+      return;
+    }
+
+    watchlistAutoSyncKeyRef.current = syncKey;
+    let cancelled = false;
+
+    const syncWatchlistToSheet = async () => {
+      try {
+        const ensured = await ensureWatchlistTab(
+          accessToken,
+          connectedSheet.spreadsheetId,
+          connectedSheet.tabs
+        );
+        if (cancelled) return;
+
+        const existingRes = await readWatchlistFromSheet(
+          accessToken,
+          connectedSheet.spreadsheetId,
+          ensured.tabs
+        );
+        if (cancelled) return;
+
+        const existingTickers = new Set(existingRes.items.map((w) => w.ticker.toUpperCase()));
+        const toMigrate = watchlistItems
+          .filter((w) => !existingTickers.has(w.ticker.toUpperCase()))
+          .map(({ id: _id, rowIndex: _r, ...rest }) => rest);
+
+        if (toMigrate.length > 0) {
+          await appendWatchlistItemsBatchToSheet(
+            accessToken,
+            connectedSheet.spreadsheetId,
+            ensured.tab.title,
+            toMigrate
+          );
+          if (cancelled) return;
+        }
+
+        if (watchlistItems.length > 0) {
+          setWatchlistItems([]);
+        }
+
+        const finalRes =
+          toMigrate.length > 0
+            ? await readWatchlistFromSheet(accessToken, connectedSheet.spreadsheetId, ensured.tabs)
+            : existingRes;
+        if (cancelled) return;
+
+        setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
+        setWatchlistTab(ensured.tab);
+        setSheetWatchlist(finalRes.items);
+
+        if (ensured.created || toMigrate.length > 0) {
+          pushToast(
+            'Watchlist Synced to Google Sheet',
+            toMigrate.length > 0
+              ? `Saved ${toMigrate.length} watchlist ${toMigrate.length === 1 ? 'item' : 'items'} to "${ensured.tab.title}".`
+              : `Created "${ensured.tab.title}" tab in "${connectedSheet.title}".`,
+            'gain'
+          );
+        }
+      } catch (err: any) {
+        if (err?.name === 'AuthExpiredError') {
+          handleAuthExpired();
+          return;
+        }
+        watchlistAutoSyncKeyRef.current = '';
+        if (!cancelled) {
+          const msg = err?.message || 'Unable to sync Watchlist tab with Google Sheets.';
+          setSheetError(msg);
+          pushToast('Watchlist Sync Failed', msg, 'loss');
+        }
+      }
+    };
+
+    void syncWatchlistToSheet();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, connectedSheet, activeNav, watchlistTab, watchlistItems, loadingSheet, handleAuthExpired, pushToast]);
 
   const handleDeleteDividend = async (dividend: DividendRecord) => {
     if (!accessToken || !connectedSheet || !dividendTab) return;
@@ -1597,12 +1699,161 @@ export default function App() {
 
           {activeNav === 'watchlist' && (
             <WatchlistView
-              items={watchlistItems}
+              items={connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems}
               trades={trades}
               darkMode={darkMode}
+              connectedSheetTitle={connectedSheet?.title || null}
+              hasWatchlistTab={Boolean(watchlistTab)}
+              localPendingCount={connectedSheet && !watchlistTab ? watchlistItems.length : 0}
+              loadingSheet={loadingSheet}
+              onEnsureWatchlistTab={() => {
+                if (!accessToken || !connectedSheet) return;
+                void (async () => {
+                  try {
+                    const ensured = await ensureWatchlistTab(
+                      accessToken,
+                      connectedSheet.spreadsheetId,
+                      connectedSheet.tabs
+                    );
+                    const existingRes = await readWatchlistFromSheet(
+                      accessToken,
+                      connectedSheet.spreadsheetId,
+                      ensured.tabs
+                    );
+                    const existingTickers = new Set(existingRes.items.map((w) => w.ticker.toUpperCase()));
+                    const localToMigrate = watchlistItems
+                      .filter((w) => !existingTickers.has(w.ticker.toUpperCase()))
+                      .map(({ id: _id, rowIndex: _r, ...rest }) => rest);
+
+                    if (localToMigrate.length > 0) {
+                      await appendWatchlistItemsBatchToSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tab.title,
+                        localToMigrate
+                      );
+                    }
+                    if (watchlistItems.length > 0) {
+                      setWatchlistItems([]);
+                    }
+                    const refreshed: ConnectedSheet = { ...connectedSheet, tabs: ensured.tabs };
+                    setConnectedSheet(refreshed);
+                    await loadTrades(accessToken, refreshed);
+                    pushToast(
+                      'Watchlist Tab Ready',
+                      localToMigrate.length > 0
+                        ? `Created "${ensured.tab.title}" and saved ${localToMigrate.length} items.`
+                        : `Connected "${ensured.tab.title}" tab in "${connectedSheet.title}".`,
+                      'gain'
+                    );
+                  } catch (err: any) {
+                    if (err?.name === 'AuthExpiredError') {
+                      handleAuthExpired();
+                      return;
+                    }
+                    const msg = err?.message || 'Failed to create Watchlist tab.';
+                    setSheetError(msg);
+                    pushToast('Watchlist Tab Error', msg, 'loss');
+                  }
+                })();
+              }}
               onAddItem={(item) => {
                 const sym = item.ticker.trim().toUpperCase();
-                if (watchlistItems.some((w) => w.ticker.toUpperCase() === sym)) return;
+                const currentList = connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems;
+                if (currentList.some((w) => w.ticker.toUpperCase() === sym)) return;
+
+                if (accessToken && connectedSheet) {
+                  const newRow: Omit<WatchlistItem, 'id' | 'rowIndex'> = {
+                    ...item,
+                    ticker: sym,
+                    addedAt: Date.now(),
+                  };
+
+                  void (async () => {
+                    try {
+                      setSheetError(null);
+                      const ensured = await ensureWatchlistTab(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        connectedSheet.tabs
+                      );
+                      const existingRes = await readWatchlistFromSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tabs
+                      );
+                      const existingTickers = new Set(
+                        existingRes.items.map((w) => w.ticker.toUpperCase())
+                      );
+                      const localToMigrate = watchlistItems
+                        .filter(
+                          (w) =>
+                            w.ticker.toUpperCase() !== sym &&
+                            !existingTickers.has(w.ticker.toUpperCase())
+                        )
+                        .map(({ id: _id, rowIndex: _r, ...rest }) => rest);
+
+                      const rowsToAppend = existingTickers.has(sym)
+                        ? localToMigrate
+                        : [...localToMigrate, newRow];
+
+                      if (rowsToAppend.length > 0) {
+                        if (rowsToAppend.length === 1) {
+                          await appendWatchlistItemToSheet(
+                            accessToken,
+                            connectedSheet.spreadsheetId,
+                            ensured.tab.title,
+                            rowsToAppend[0]
+                          );
+                        } else {
+                          await appendWatchlistItemsBatchToSheet(
+                            accessToken,
+                            connectedSheet.spreadsheetId,
+                            ensured.tab.title,
+                            rowsToAppend
+                          );
+                        }
+                      }
+
+                      if (watchlistItems.length > 0) {
+                        setWatchlistItems([]);
+                      }
+
+                      const finalRes = await readWatchlistFromSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tabs
+                      );
+                      setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
+                      setWatchlistTab(ensured.tab);
+                      setSheetWatchlist(finalRes.items);
+
+                      pushToast(
+                        'Saved to Watchlist Sheet',
+                        `${item.name} (${sym}) added to "${ensured.tab.title}" tab.`,
+                        'gain'
+                      );
+
+                      void fetchMarketQuotes([sym], { forceLive: true }).then((res) => {
+                        const q = res.quotes[sym];
+                        if (q && res.sources[sym] !== 'fallback') {
+                          setQuotes((prev) => ({ ...prev, [sym]: q }));
+                        }
+                      });
+                    } catch (err: any) {
+                      if (err?.name === 'AuthExpiredError') {
+                        handleAuthExpired();
+                        return;
+                      }
+                      const msg = err?.message || 'Failed to save watchlist item to Google Sheet.';
+                      setSheetError(msg);
+                      pushToast('Failed to Save Watchlist Item', msg, 'loss');
+                    }
+                  })();
+                  return;
+                }
+
+                // Fallback when no Google Sheet is connected yet
                 const next: WatchlistItem = {
                   ...item,
                   ticker: sym,
@@ -1610,7 +1861,7 @@ export default function App() {
                   addedAt: Date.now(),
                 };
                 setWatchlistItems((prev) => [next, ...prev]);
-                pushToast('Added to Watchlist', `${next.name} (${sym}) is now being tracked.`, 'info');
+                pushToast('Added to Watchlist', `${next.name} (${sym}) saved locally.`, 'info');
                 void fetchMarketQuotes([sym], { forceLive: true }).then((res) => {
                   const q = res.quotes[sym];
                   if (q && res.sources[sym] !== 'fallback') {
@@ -1619,6 +1870,46 @@ export default function App() {
                 });
               }}
               onRemoveItem={(id) => {
+                if (accessToken && connectedSheet && watchlistTab) {
+                  const target = sheetWatchlist.find((w) => w.id === id);
+                  if (!target?.rowIndex) return;
+                  setConfirmRequest({
+                    title: 'Remove Watchlist Item',
+                    description: `Delete row #${target.rowIndex} (${target.name} · ${target.ticker}) from the "${watchlistTab.title}" tab in "${connectedSheet.title}"?`,
+                    details: [
+                      `Stock Name: ${target.name}`,
+                      `Ticker: ${target.ticker} · Row #${target.rowIndex}`,
+                    ],
+                    confirmLabel: 'Delete Row',
+                    variant: 'danger',
+                    onConfirm: async () => {
+                      try {
+                        await deleteWatchlistItemFromSheet(
+                          accessToken,
+                          connectedSheet.spreadsheetId,
+                          watchlistTab.sheetId,
+                          target.rowIndex!
+                        );
+                        await loadTrades(accessToken, connectedSheet);
+                        pushToast(
+                          'Removed from Watchlist',
+                          `${target.name} (${target.ticker}) deleted from "${watchlistTab.title}".`,
+                          'info'
+                        );
+                      } catch (err: any) {
+                        if (err?.name === 'AuthExpiredError') {
+                          handleAuthExpired();
+                          return;
+                        }
+                        const msg = err?.message || 'Failed to delete watchlist item from Google Sheet.';
+                        setSheetError(msg);
+                        pushToast('Delete Failed', msg, 'loss');
+                      }
+                    },
+                  });
+                  return;
+                }
+
                 const removed = watchlistItems.find((w) => w.id === id);
                 setWatchlistItems((prev) => prev.filter((w) => w.id !== id));
                 if (removed) {

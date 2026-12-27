@@ -327,6 +327,7 @@ export type WatchlistAssetType = 'STOCK' | 'ETF' | 'MUTUAL_FUND';
 
 export interface WatchlistItem {
   id: string;
+  rowIndex?: number; // 1-based row number in Watchlist sheet tab
   ticker: string;
   name: string;
   assetType: WatchlistAssetType;

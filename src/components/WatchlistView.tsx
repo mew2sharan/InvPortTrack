@@ -38,6 +38,11 @@ interface WatchlistViewProps {
   items: WatchlistItem[];
   trades: Trade[];
   darkMode: boolean;
+  connectedSheetTitle?: string | null;
+  hasWatchlistTab?: boolean;
+  localPendingCount?: number;
+  loadingSheet?: boolean;
+  onEnsureWatchlistTab?: () => void;
   onAddItem: (item: Omit<WatchlistItem, 'id' | 'addedAt'>) => void;
   onRemoveItem: (id: string) => void;
   onInspectTicker: (symbol: string) => void;
@@ -133,6 +138,11 @@ export function WatchlistView({
   items,
   trades,
   darkMode,
+  connectedSheetTitle,
+  hasWatchlistTab,
+  localPendingCount = 0,
+  loadingSheet = false,
+  onEnsureWatchlistTab,
   onAddItem,
   onRemoveItem,
   onInspectTicker,
@@ -430,13 +440,37 @@ export function WatchlistView({
     <div className="space-y-6">
       {/* Add to Watchlist Search Bar */}
       <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
+        {connectedSheetTitle && !hasWatchlistTab && onEnsureWatchlistTab && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70">
+            <span className="text-slate-600 dark:text-slate-300">
+              {localPendingCount > 0
+                ? `Create the "Watchlist" tab in "${connectedSheetTitle}" to sync your ${localPendingCount} saved watchlist ${localPendingCount === 1 ? 'item' : 'items'}.`
+                : `Create a "Watchlist" tab in "${connectedSheetTitle}" so watchlist items persist in your Google Sheet.`}
+            </span>
+            <button
+              type="button"
+              onClick={onEnsureWatchlistTab}
+              disabled={loadingSheet}
+              className="rounded-md bg-blue-600 px-3 py-1.5 font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              {localPendingCount > 0
+                ? `Create Tab & Save ${localPendingCount} ${localPendingCount === 1 ? 'Item' : 'Items'}`
+                : 'Create "Watchlist" Tab'}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               Track Stocks, ETFs & Mutual Funds
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Monitor live price, SMA50, SMA200, RSI14, P/E ratio, Net Debt, and Debt/EBITDA in one view.
+              {connectedSheetTitle && hasWatchlistTab
+                ? `Synced with ${connectedSheetTitle} · Tab Watchlist`
+                : connectedSheetTitle
+                  ? `Connected to ${connectedSheetTitle} · Create "Watchlist" tab to store in Sheet`
+                  : 'Stored locally until you connect a Google Sheet'}
               {metricsSource === 'live' && lastFetchedAt && (
                 <span className="ml-2 font-mono text-emerald-600 dark:text-emerald-400">
                   Live · {formatTime(lastFetchedAt)}
