@@ -656,6 +656,7 @@ async function createServer() {
   });
 
   if (!IS_PROD) {
+    app.use('/InvPortTrack/market-snapshot', express.static(path.resolve(__dirname, 'public', 'market-snapshot')));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

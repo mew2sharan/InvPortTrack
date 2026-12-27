@@ -1,6 +1,6 @@
 import { ChartRange, MarketChartData, MarketQuote, TickerSearchResult } from '../types/portfolio';
 
-// Fallback baseline prices used ONLY when no live backend / feed is reachable (e.g. offline static hosting)
+// Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
   AAPL: { name: 'Apple Inc.', price: 345.67, currency: 'USD', exchange: 'NASDAQ' },
   MSFT: { name: 'Microsoft Corporation', price: 425.00, currency: 'USD', exchange: 'NASDAQ' },
@@ -22,11 +22,47 @@ const BASELINE_PRICES: Record<string, { name: string; price: number; currency: s
   'EQT.ST': { name: 'EQT AB', price: 342.00, currency: 'SEK', exchange: 'STO' },
 };
 
+interface SnapshotIndex {
+  updatedAt: number;
+  updatedIso: string;
+  fxToSek: Record<string, number>;
+  quotes: Record<string, MarketQuote>;
+  availableCharts: Record<string, string>;
+}
+
+type CompactRow = [string, number, number, number, number, number]; // [isoDate, open, high, low, close, volume]
+
+interface SnapshotChartFile {
+  meta: MarketQuote;
+  rows: CompactRow[];
+}
+
 const CHART_CACHE_TTL_MS = 5 * 60 * 1000;
 const QUOTE_CACHE_TTL_MS = 60 * 1000;
 
 const clientChartCache = new Map<string, { data: MarketChartData; expiresAt: number }>();
 const clientQuoteCache = new Map<string, { data: MarketQuote; expiresAt: number }>();
+const snapshotRawRowsCache = new Map<string, SnapshotChartFile>();
+let snapshotIndexPromise: Promise<SnapshotIndex | null> | null = null;
+
+function getBaseUrl(): string {
+  const base = (import.meta as any).env?.BASE_URL || '/';
+  return base.endsWith('/') ? base : `${base}/`;
+}
+
+const SYMBOL_ALIASES: Record<string, string> = {
+  BTC: 'BTC-USD',
+  ETH: 'ETH-USD',
+};
+
+function safeSymbolKey(symbol: string): string {
+  return symbol.toUpperCase().replace(/[^A-Z0-9._-]/g, '_');
+}
+
+function resolveSnapshotSymbol(symbol: string): string {
+  const upper = symbol.trim().toUpperCase();
+  return SYMBOL_ALIASES[upper] || upper;
+}
 
 function normalizeCurrency(raw: unknown): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
@@ -35,41 +71,86 @@ function normalizeCurrency(raw: unknown): string {
   return s.toUpperCase();
 }
 
+function loadSnapshotIndex(): Promise<SnapshotIndex | null> {
+  if (!snapshotIndexPromise) {
+    snapshotIndexPromise = (async () => {
+      try {
+        const res = await fetch(`${getBaseUrl()}market-snapshot/index.json`);
+        if (!res.ok) {
+          snapshotIndexPromise = null;
+          return null;
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('text/html')) {
+          snapshotIndexPromise = null;
+          return null;
+        }
+        const parsed = (await res.json()) as SnapshotIndex;
+        if (!parsed || typeof parsed !== 'object' || !parsed.quotes || !parsed.availableCharts) {
+          snapshotIndexPromise = null;
+          return null;
+        }
+        return parsed;
+      } catch {
+        snapshotIndexPromise = null;
+        return null;
+      }
+    })();
+  }
+  return snapshotIndexPromise;
+}
+
+async function loadSnapshotChartFile(symbol: string): Promise<SnapshotChartFile | null> {
+  const upper = symbol.trim().toUpperCase();
+  const snapSym = resolveSnapshotSymbol(upper);
+  if (snapshotRawRowsCache.has(snapSym)) {
+    return snapshotRawRowsCache.get(snapSym)!;
+  }
+
+  const index = await loadSnapshotIndex();
+  const key = index?.availableCharts?.[snapSym] || safeSymbolKey(snapSym);
+  if (index && !index.availableCharts?.[snapSym]) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(`${getBaseUrl()}market-snapshot/charts/${encodeURIComponent(key)}.json`);
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('text/html')) return null;
+    const data = (await res.json()) as SnapshotChartFile;
+    if (!data?.rows || data.rows.length < 2) return null;
+    snapshotRawRowsCache.set(snapSym, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 function generateFallbackQuote(symbol: string): MarketQuote {
   const upper = symbol.trim().toUpperCase();
   const known = BASELINE_PRICES[upper];
   const basePrice = known?.price || 150.0;
-  const changePercent = Number((Math.sin(upper.charCodeAt(0) * 3) * 1.2).toFixed(2));
-  const change = Number(((basePrice * changePercent) / 100).toFixed(2));
-  const price = Number((basePrice + change).toFixed(2));
   const currency = known?.currency || (upper.endsWith('.ST') ? 'SEK' : 'USD');
   const exchange = known?.exchange || (upper.endsWith('.ST') ? 'NASDAQ OMX' : 'NYSE');
   const name = known?.name || upper;
-
-  const sparkline = Array.from({ length: 20 }, (_, i) => {
-    const factor = 1 + Math.sin(i + upper.charCodeAt(0)) * 0.008;
-    return {
-      t: Date.now() - (20 - i) * 3600000,
-      c: Number((price * factor).toFixed(2)),
-    };
-  });
 
   return {
     symbol: upper,
     name,
     currency,
     exchange,
-    price,
-    previousClose: Number(basePrice.toFixed(2)),
-    open: Number((basePrice * 0.998).toFixed(2)),
-    dayHigh: Number((price * 1.01).toFixed(2)),
-    dayLow: Number((price * 0.99).toFixed(2)),
-    volume: 1250000,
-    change,
-    changePercent,
+    price: basePrice,
+    previousClose: basePrice,
+    open: basePrice,
+    dayHigh: basePrice,
+    dayLow: basePrice,
+    volume: 0,
+    change: 0,
+    changePercent: 0,
     marketTime: Date.now(),
     marketState: 'CLOSED',
-    sparkline,
+    sparkline: [],
   };
 }
 
@@ -86,6 +167,7 @@ export async function fetchMarketQuotes(symbols: string[]): Promise<{
   const now = Date.now();
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
+  // 1. Live backend API on hosted server / localhost
   if (!isGitHubPages) {
     try {
       const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(unique.join(','))}`);
@@ -107,27 +189,37 @@ export async function fetchMarketQuotes(symbols: string[]): Promise<{
         }
       }
     } catch {
-      // Fall through to cached/fallback quotes
+      // Fall through to snapshot
     }
   }
 
+  // 2. Real static market snapshot (GitHub Pages / offline fallback)
+  const snapshot = await loadSnapshotIndex();
   const quotes: Record<string, MarketQuote> = {};
   const failed: string[] = [];
+
   unique.forEach((sym) => {
+    const snapSym = resolveSnapshotSymbol(sym);
+    const snapQ = snapshot?.quotes?.[snapSym];
     const cached = clientQuoteCache.get(sym);
-    if (cached) {
+    if (snapQ) {
+      quotes[sym] = sym === snapSym ? snapQ : { ...snapQ, symbol: sym };
+      clientQuoteCache.set(sym, { data: quotes[sym], expiresAt: now + QUOTE_CACHE_TTL_MS });
+    } else if (cached) {
       quotes[sym] = cached.data;
     } else {
       quotes[sym] = generateFallbackQuote(sym);
       failed.push(sym);
     }
   });
-  return { quotes, failed, fetchedAt: now };
+
+  return { quotes, failed, fetchedAt: snapshot?.updatedAt || now };
 }
 
 export async function fetchFxRates(currencies: string[]): Promise<Record<string, number>> {
   const unique = Array.from(new Set(currencies.map((c) => c.trim().toUpperCase()).filter(Boolean)));
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
   if (!isGitHubPages) {
     try {
       const res = await fetch(`/api/market/fx?currencies=${encodeURIComponent(unique.join(','))}`);
@@ -136,10 +228,11 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
         if (data?.ratesToSek) return data.ratesToSek;
       }
     } catch {
-      // Fall through
+      // Fall through to snapshot
     }
   }
 
+  const snapshot = await loadSnapshotIndex();
   const fallbackRates: Record<string, number> = {
     SEK: 1,
     USD: 10.85,
@@ -152,7 +245,7 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
   };
   const result: Record<string, number> = { SEK: 1 };
   unique.forEach((c) => {
-    result[c] = fallbackRates[c] || 10.85;
+    result[c] = snapshot?.fxToSek?.[c] || fallbackRates[c] || 10.85;
   });
   return result;
 }
@@ -269,6 +362,113 @@ export function computeTechnicalIndicators(closes: number[]): {
   return { sma50, sma200, rsi14, macd, macdSignal, macdHist };
 }
 
+function buildChartFromRawRows(
+  meta: {
+    symbol: string;
+    name: string;
+    currency: string;
+    exchange: string;
+    price: number;
+  },
+  allRaw: Array<{
+    timestamp: number;
+    isoDate: string;
+    date: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }>,
+  range: ChartRange
+): MarketChartData {
+  const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(
+    allRaw.map((p) => p.close)
+  );
+
+  const enrichedAll = allRaw.map((p, idx) => ({
+    ...p,
+    sma50: sma50[idx],
+    sma200: sma200[idx],
+    rsi14: rsi14[idx],
+    macd: macd[idx],
+    macdSignal: macdSignal[idx],
+    macdHist: macdHist[idx],
+  }));
+
+  const windowMap: Record<ChartRange, number> = {
+    '1mo': 32 * 24 * 3600000,
+    '3mo': 93 * 24 * 3600000,
+    '6mo': 186 * 24 * 3600000,
+    '1y': 368 * 24 * 3600000,
+    '5y': 5 * 366 * 24 * 3600000,
+  };
+  const windowMs = windowMap[range] || windowMap['1mo'];
+  const latestTs = enrichedAll[enrichedAll.length - 1].timestamp;
+  const cutoff = latestTs - windowMs;
+  const sliced = enrichedAll.filter((p) => p.timestamp >= cutoff);
+  const points = sliced.length >= 2 ? sliced : enrichedAll;
+
+  const latestPoint = points[points.length - 1];
+  const price = meta.price > 0 ? meta.price : latestPoint?.close ?? 0;
+  const baseClose = points[0]?.close ?? price;
+  const change = price - baseClose;
+  const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
+
+  return {
+    symbol: meta.symbol,
+    name: meta.name,
+    currency: normalizeCurrency(meta.currency),
+    exchange: meta.exchange,
+    price,
+    previousClose: Number(baseClose.toFixed(4)),
+    change: Number(change.toFixed(4)),
+    changePercent: Number(changePercent.toFixed(3)),
+    range,
+    latestSma50: latestPoint?.sma50 ?? null,
+    latestSma200: latestPoint?.sma200 ?? null,
+    latestRsi14: latestPoint?.rsi14 ?? null,
+    latestMacd: latestPoint?.macd ?? null,
+    latestMacdSignal: latestPoint?.macdSignal ?? null,
+    latestMacdHist: latestPoint?.macdHist ?? null,
+    points,
+    isFallback: false,
+  };
+}
+
+function buildChartFromSnapshotFile(file: SnapshotChartFile, range: ChartRange): MarketChartData {
+  const allRaw = file.rows.map(([isoDate, open, high, low, close, volume]) => {
+    const tsMs = Date.parse(`${isoDate}T00:00:00Z`);
+    const date = new Date(tsMs).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      ...(range === '5y' ? { year: '2-digit' } : {}),
+    });
+    return {
+      timestamp: tsMs,
+      isoDate,
+      date,
+      open,
+      high,
+      low,
+      close,
+      volume,
+    };
+  });
+
+  return buildChartFromRawRows(
+    {
+      symbol: file.meta.symbol,
+      name: file.meta.name,
+      currency: file.meta.currency,
+      exchange: file.meta.exchange,
+      price: file.meta.price,
+    },
+    allRaw,
+    range
+  );
+}
+
 function parseYahooChartJson(json: any, symbol: string, range: ChartRange): MarketChartData | null {
   const result = json?.chart?.result?.[0];
   if (!result || !result.meta) return null;
@@ -304,8 +504,8 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
     const l = typeof lows[i] === 'number' && Number.isFinite(lows[i]!) ? lows[i]! * scale : scaledClose;
     const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]!) ? volumes[i]! : 0;
     const tsMs = timestamps[i] * 1000;
-    const iso = new Date(tsMs).toISOString().slice(0, 10);
-    const dt = new Date(tsMs).toLocaleDateString('en-US', {
+    const isoDate = new Date(tsMs).toISOString().slice(0, 10);
+    const date = new Date(tsMs).toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
       ...(range === '5y' ? { year: '2-digit' } : {}),
@@ -313,8 +513,8 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
 
     allRaw.push({
       timestamp: tsMs,
-      isoDate: iso,
-      date: dt,
+      isoDate,
+      date,
       open: Number(o.toFixed(4)),
       high: Number(h.toFixed(4)),
       low: Number(l.toFixed(4)),
@@ -325,91 +525,42 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
 
   if (allRaw.length === 0) return null;
 
-  const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(
-    allRaw.map((p) => p.close)
-  );
-
-  const enrichedAll = allRaw.map((p, idx) => ({
-    ...p,
-    sma50: sma50[idx],
-    sma200: sma200[idx],
-    rsi14: rsi14[idx],
-    macd: macd[idx],
-    macdSignal: macdSignal[idx],
-    macdHist: macdHist[idx],
-  }));
-
-  const windowMap: Record<ChartRange, number> = {
-    '1mo': 32 * 24 * 3600000,
-    '3mo': 93 * 24 * 3600000,
-    '6mo': 186 * 24 * 3600000,
-    '1y': 368 * 24 * 3600000,
-    '5y': 5 * 366 * 24 * 3600000,
-  };
-  const windowMs = windowMap[range] || windowMap['1mo'];
-  const latestTs = enrichedAll[enrichedAll.length - 1].timestamp;
-  const cutoff = latestTs - windowMs;
-  const sliced = enrichedAll.filter((p) => p.timestamp >= cutoff);
-  const points = sliced.length >= 2 ? sliced : enrichedAll;
-
-  const latestPoint = points[points.length - 1];
   const price =
     typeof meta.regularMarketPrice === 'number'
       ? Number((meta.regularMarketPrice * scale).toFixed(4))
-      : latestPoint?.close ?? 0;
-  const baseClose = points[0]?.close ?? price;
-  const change = price - baseClose;
-  const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
+      : allRaw[allRaw.length - 1].close;
 
-  return {
-    symbol: meta.symbol || symbol,
-    name: meta.longName || meta.shortName || symbol,
-    currency: normalizeCurrency(meta.currency),
-    exchange: meta.fullExchangeName || meta.exchangeName || '',
-    price,
-    previousClose: Number(baseClose.toFixed(4)),
-    change: Number(change.toFixed(4)),
-    changePercent: Number(changePercent.toFixed(3)),
-    range,
-    latestSma50: latestPoint?.sma50 ?? null,
-    latestSma200: latestPoint?.sma200 ?? null,
-    latestRsi14: latestPoint?.rsi14 ?? null,
-    latestMacd: latestPoint?.macd ?? null,
-    latestMacdSignal: latestPoint?.macdSignal ?? null,
-    latestMacdHist: latestPoint?.macdHist ?? null,
-    points,
-    isFallback: false,
-  };
+  return buildChartFromRawRows(
+    {
+      symbol: meta.symbol || symbol,
+      name: meta.longName || meta.shortName || symbol,
+      currency: normalizeCurrency(meta.currency),
+      exchange: meta.fullExchangeName || meta.exchangeName || '',
+      price,
+    },
+    allRaw,
+    range
+  );
 }
 
 async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Promise<MarketChartData | null> {
   const fetchRange = range === '5y' ? '5y' : '2y';
   const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${fetchRange}&interval=1d&includePrePost=false`;
 
-  // Attempt direct first (works if environment allows CORS), then public CORS fallback for static hosts
-  const candidates = [
-    yahooUrl,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`,
-  ];
-
-  for (const url of candidates) {
-    try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
-      if (!res.ok) continue;
-      const json = await res.json();
-      const parsed = parseYahooChartJson(json, symbol, range);
-      if (parsed && parsed.points.length > 0) return parsed;
-    } catch {
-      // Try next candidate
-    }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(yahooUrl, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (!res.ok) return null;
+    const json = await res.json();
+    return parseYahooChartJson(json, symbol, range);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export async function fetchMarketChart(
@@ -430,7 +581,7 @@ export async function fetchMarketChart(
 
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
 
-  // 1. Try backend Express API proxy first (returns 100% real Yahoo Finance prices + server-computed indicators)
+  // 1. Live backend Express API proxy on hosted server / localhost
   if (!isGitHubPages) {
     try {
       const res = await fetch(
@@ -445,18 +596,26 @@ export async function fetchMarketChart(
         }
       }
     } catch {
-      // Fall through to direct fetch
+      // Fall through to real static snapshot
     }
   }
 
-  // 2. Try direct Yahoo Finance fetch (with CORS proxy fallback on static hosting)
+  // 2. Real static Yahoo Finance 5-year snapshot (works cleanly on GitHub Pages with zero CORS!)
+  const snapFile = await loadSnapshotChartFile(upper);
+  if (snapFile) {
+    const data = buildChartFromSnapshotFile(snapFile, range);
+    clientChartCache.set(cacheKey, { data, expiresAt: now + CHART_CACHE_TTL_MS });
+    return data;
+  }
+
+  // 3. Direct Yahoo Finance fallback (for custom tickers not yet in snapshot)
   const directReal = await fetchRealYahooChartDirect(upper, range);
   if (directReal && directReal.points.length > 0) {
     clientChartCache.set(cacheKey, { data: directReal, expiresAt: now + CHART_CACHE_TTL_MS });
     return directReal;
   }
 
-  // 3. Honest fallback ONLY if live feed is completely unreachable (marked isFallback: true)
+  // 4. Honest empty fallback ONLY if live backend, snapshot, and direct fetch are all unavailable
   const cachedQuote = clientQuoteCache.get(upper)?.data;
   const baseQ = cachedQuote || generateFallbackQuote(upper);
   return {
@@ -492,12 +651,14 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
         if (data?.results && data.results.length > 0) return data.results;
       }
     } catch {
-      // Fall through
+      // Fall through to snapshot index
     }
   }
 
+  const snapshot = await loadSnapshotIndex();
+  const source: Record<string, { name: string; exchange: string }> = snapshot?.quotes || BASELINE_PRICES;
   const results: TickerSearchResult[] = [];
-  Object.entries(BASELINE_PRICES).forEach(([symbol, info]) => {
+  Object.entries(source).forEach(([symbol, info]) => {
     if (symbol.toLowerCase().includes(q) || info.name.toLowerCase().includes(q)) {
       results.push({
         symbol,
