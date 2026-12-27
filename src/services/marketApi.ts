@@ -123,6 +123,118 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
   return result;
 }
 
+function computeTechnicalIndicators(closes: number[]): {
+  sma50: Array<number | null>;
+  sma200: Array<number | null>;
+  rsi14: Array<number | null>;
+  macd: Array<number | null>;
+  macdSignal: Array<number | null>;
+  macdHist: Array<number | null>;
+} {
+  const n = closes.length;
+  const sma50: Array<number | null> = new Array(n).fill(null);
+  const sma200: Array<number | null> = new Array(n).fill(null);
+  const rsi14: Array<number | null> = new Array(n).fill(null);
+  const macd: Array<number | null> = new Array(n).fill(null);
+  const macdSignal: Array<number | null> = new Array(n).fill(null);
+  const macdHist: Array<number | null> = new Array(n).fill(null);
+
+  let sum50 = 0;
+  let sum200 = 0;
+
+  for (let i = 0; i < n; i++) {
+    sum50 += closes[i];
+    if (i >= 50) sum50 -= closes[i - 50];
+    if (i >= 49) sma50[i] = Number((sum50 / 50).toFixed(4));
+
+    sum200 += closes[i];
+    if (i >= 200) sum200 -= closes[i - 200];
+    if (i >= 199) sma200[i] = Number((sum200 / 200).toFixed(4));
+  }
+
+  const period = 14;
+  if (n > period) {
+    let gainSum = 0;
+    let lossSum = 0;
+    for (let i = 1; i <= period; i++) {
+      const diff = closes[i] - closes[i - 1];
+      if (diff >= 0) gainSum += diff;
+      else lossSum += Math.abs(diff);
+    }
+    let avgGain = gainSum / period;
+    let avgLoss = lossSum / period;
+    rsi14[period] = avgLoss === 0 ? 100 : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+
+    for (let i = period + 1; i < n; i++) {
+      const diff = closes[i] - closes[i - 1];
+      const gain = diff > 0 ? diff : 0;
+      const loss = diff < 0 ? Math.abs(diff) : 0;
+      avgGain = (avgGain * (period - 1) + gain) / period;
+      avgLoss = (avgLoss * (period - 1) + loss) / period;
+      rsi14[i] = avgLoss === 0 ? 100 : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(2));
+    }
+  }
+
+  const ema12: Array<number | null> = new Array(n).fill(null);
+  const ema26: Array<number | null> = new Array(n).fill(null);
+  const k12 = 2 / (12 + 1);
+  const k26 = 2 / (26 + 1);
+  const kSignal = 2 / (9 + 1);
+
+  if (n >= 12) {
+    let sum12 = 0;
+    for (let i = 0; i < 12; i++) sum12 += closes[i];
+    ema12[11] = sum12 / 12;
+    for (let i = 12; i < n; i++) {
+      ema12[i] = closes[i] * k12 + ema12[i - 1]! * (1 - k12);
+    }
+  }
+
+  if (n >= 26) {
+    let sum26 = 0;
+    for (let i = 0; i < 26; i++) sum26 += closes[i];
+    ema26[25] = sum26 / 26;
+    for (let i = 26; i < n; i++) {
+      ema26[i] = closes[i] * k26 + ema26[i - 1]! * (1 - k26);
+    }
+  }
+
+  const rawMacd: Array<number | null> = new Array(n).fill(null);
+  for (let i = 25; i < n; i++) {
+    if (ema12[i] !== null && ema26[i] !== null) {
+      rawMacd[i] = ema12[i]! - ema26[i]!;
+      macd[i] = Number(rawMacd[i]!.toFixed(4));
+    }
+  }
+
+  const validMacdIndices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (rawMacd[i] !== null) validMacdIndices.push(i);
+  }
+
+  if (validMacdIndices.length >= 9) {
+    const firstSigIdx = validMacdIndices[8];
+    let sumSig = 0;
+    for (let j = 0; j <= 8; j++) {
+      sumSig += rawMacd[validMacdIndices[j]]!;
+    }
+    let prevSignal = sumSig / 9;
+    macdSignal[firstSigIdx] = Number(prevSignal.toFixed(4));
+    macdHist[firstSigIdx] = Number((rawMacd[firstSigIdx]! - prevSignal).toFixed(4));
+
+    for (let idx = 9; idx < validMacdIndices.length; idx++) {
+      const i = validMacdIndices[idx];
+      const val = rawMacd[i]!;
+      const sig = val * kSignal + prevSignal * (1 - kSignal);
+      prevSignal = sig;
+      macdSignal[i] = Number(sig.toFixed(4));
+      macdHist[i] = Number((val - sig).toFixed(4));
+    }
+  }
+
+  return { sma50, sma200, rsi14, macd, macdSignal, macdHist };
+}
+
 async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Promise<MarketChartData | null> {
   try {
     const fetchRange = range === '5y' ? '5y' : '2y';
@@ -185,6 +297,18 @@ async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Pro
 
     if (allRaw.length === 0) return null;
 
+    const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(allRaw.map((p) => p.close));
+
+    const enrichedAll = allRaw.map((p, idx) => ({
+      ...p,
+      sma50: sma50[idx],
+      sma200: sma200[idx],
+      rsi14: rsi14[idx],
+      macd: macd[idx],
+      macdSignal: macdSignal[idx],
+      macdHist: macdHist[idx],
+    }));
+
     const windowMap: Record<ChartRange, number> = {
       '1mo': 32 * 24 * 3600000,
       '3mo': 93 * 24 * 3600000,
@@ -193,10 +317,10 @@ async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Pro
       '5y': 5 * 366 * 24 * 3600000,
     };
     const windowMs = windowMap[range] || windowMap['1mo'];
-    const latestTs = allRaw[allRaw.length - 1].timestamp;
+    const latestTs = enrichedAll[enrichedAll.length - 1].timestamp;
     const cutoff = latestTs - windowMs;
-    const sliced = allRaw.filter((p) => p.timestamp >= cutoff);
-    const points = sliced.length >= 2 ? sliced : allRaw;
+    const sliced = enrichedAll.filter((p) => p.timestamp >= cutoff);
+    const points = sliced.length >= 2 ? sliced : enrichedAll;
 
     const latestPoint = points[points.length - 1];
     const price =
@@ -220,21 +344,13 @@ async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Pro
       change: Number(change.toFixed(4)),
       changePercent: Number(changePercent.toFixed(3)),
       range,
-      latestSma50: null,
-      latestSma200: null,
-      latestRsi14: null,
-      latestMacd: null,
-      latestMacdSignal: null,
-      latestMacdHist: null,
-      points: points.map((p) => ({
-        ...p,
-        sma50: null,
-        sma200: null,
-        rsi14: null,
-        macd: null,
-        macdSignal: null,
-        macdHist: null,
-      })),
+      latestSma50: latestPoint?.sma50 ?? null,
+      latestSma200: latestPoint?.sma200 ?? null,
+      latestRsi14: latestPoint?.rsi14 ?? null,
+      latestMacd: latestPoint?.macd ?? null,
+      latestMacdSignal: latestPoint?.macdSignal ?? null,
+      latestMacdHist: latestPoint?.macdHist ?? null,
+      points,
     };
   } catch {
     return null;
