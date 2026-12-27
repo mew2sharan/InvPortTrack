@@ -35,8 +35,10 @@ export const CANONICAL_STOCK_NAMES: Record<string, string> = {
   'INVE-A.ST': 'Investor AB ser. A',
   'VOLV-B.ST': 'Volvo AB ser. B',
   'VOLV-A.ST': 'Volvo AB ser. A',
+  'VOLCAR-B.ST': 'Volvo Car AB (publ.)',
   'EQT.ST': 'EQT AB',
   'EVO.ST': 'Evolution AB',
+  'SAAB-B.ST': 'Saab AB',
   'ATCO-A.ST': 'Atlas Copco AB ser. A',
   'ATCO-B.ST': 'Atlas Copco AB ser. B',
   'ASSA-B.ST': 'ASSA ABLOY AB ser. B',
@@ -47,8 +49,25 @@ export const CANONICAL_STOCK_NAMES: Record<string, string> = {
   'SHB-A.ST': 'Svenska Handelsbanken AB ser. A',
   'SWED-A.ST': 'Swedbank AB ser. A',
   'NDA-SE.ST': 'Nordea Bank Abp',
+  'AZA.ST': 'Avanza Bank Holding AB',
+  'HEXA-B.ST': 'Hexagon AB ser. B',
+  'NIBE-B.ST': 'NIBE Industrier AB ser. B',
+  'BOL.ST': 'Boliden AB',
+  'SKF-B.ST': 'AB SKF ser. B',
+  'SCA-B.ST': 'Svenska Cellulosa Aktiebolaget SCA ser. B',
+  'ALFA.ST': 'Alfa Laval AB',
+  'ESSITY-B.ST': 'Essity AB ser. B',
+  'TELIA.ST': 'Telia Company AB',
+  'AZN.ST': 'AstraZeneca PLC',
+  'ABB.ST': 'ABB Ltd',
+  'KINV-B.ST': 'Kinnevik AB ser. B',
+  'LATO-B.ST': 'Investment AB Latour ser. B',
+  'GETI-B.ST': 'Getinge AB ser. B',
+  'ELUX-B.ST': 'AB Electrolux ser. B',
+  'SECU-B.ST': 'Securitas AB ser. B',
   'NOVO-B.CO': 'Novo Nordisk A/S',
   'SAP.DE': 'SAP SE',
+  SPOT: 'Spotify Technology S.A.',
   SPY: 'SPDR S&P 500 ETF Trust',
   VOO: 'Vanguard S&P 500 ETF',
   VTI: 'Vanguard Total Stock Market ETF',
@@ -59,6 +78,59 @@ export const CANONICAL_STOCK_NAMES: Record<string, string> = {
   ETH: 'Ethereum USD',
   'ETH-USD': 'Ethereum USD',
 };
+
+/**
+ * Common single-word, concatenated, or colloquial company names mapped directly
+ * to their real exchange ticker symbols (works both live and on static GitHub Pages).
+ */
+export const COMPANY_NAME_ALIASES: Record<string, string> = {
+  volvocars: 'VOLCAR-B.ST',
+  'volvo cars': 'VOLCAR-B.ST',
+  'volvo car': 'VOLCAR-B.ST',
+  'volvo car ab': 'VOLCAR-B.ST',
+  volvocarsab: 'VOLCAR-B.ST',
+  volvocar: 'VOLCAR-B.ST',
+  volvo: 'VOLV-B.ST',
+  investor: 'INVE-B.ST',
+  investorab: 'INVE-B.ST',
+  saab: 'SAAB-B.ST',
+  spotify: 'SPOT',
+  apple: 'AAPL',
+  microsoft: 'MSFT',
+  nvidia: 'NVDA',
+  alphabet: 'GOOGL',
+  google: 'GOOGL',
+  amazon: 'AMZN',
+  tesla: 'TSLA',
+  meta: 'META',
+  evolution: 'EVO.ST',
+  ericsson: 'ERIC-B.ST',
+  handelsbanken: 'SHB-A.ST',
+  swedbank: 'SWED-A.ST',
+  nordea: 'NDA-SE.ST',
+  sandvik: 'SAND.ST',
+  avanza: 'AZA.ST',
+  hexagon: 'HEXA-B.ST',
+  nibe: 'NIBE-B.ST',
+  boliden: 'BOL.ST',
+  telia: 'TELIA.ST',
+  essity: 'ESSITY-B.ST',
+  astrazeneca: 'AZN.ST',
+  kinnevik: 'KINV-B.ST',
+  latour: 'LATO-B.ST',
+  getinge: 'GETI-B.ST',
+  electrolux: 'ELUX-B.ST',
+  securitas: 'SECU-B.ST',
+  'novo nordisk': 'NOVO-B.CO',
+  novonordisk: 'NOVO-B.CO',
+};
+
+export function resolveAliasTicker(raw: string): string | null {
+  const cleaned = normalizeStockName(raw).toLowerCase();
+  if (!cleaned) return null;
+  const compact = cleaned.replace(/[\s.,]+/g, '');
+  return COMPANY_NAME_ALIASES[cleaned] || COMPANY_NAME_ALIASES[compact] || null;
+}
 
 /**
  * Normalizes a stock name consistently: trims outer whitespace, removes zero-width
@@ -97,12 +169,19 @@ function stripCorporateSuffix(raw: string): string {
 }
 
 /**
- * Returns true if the string looks like a market ticker symbol rather than a full company name.
+ * Returns true if the string looks like a verified market ticker symbol rather than a company name.
+ * Single words longer than 5 alphabetic chars (e.g. "volvocars", "microsoft") or lowercase company
+ * aliases are NOT treated as valid tickers so they get resolved via alias/search lookup.
  */
 export function looksLikeTicker(raw: string): boolean {
   const cleaned = normalizeStockName(raw);
   if (!cleaned || /\s/.test(cleaned)) return false;
-  return /^[A-Za-z0-9.^=-]{1,16}$/.test(cleaned);
+  if (resolveAliasTicker(cleaned)) return false;
+  if (!/^[A-Za-z0-9.^=-]{1,18}$/.test(cleaned)) return false;
+  // Suffixed / hyphenated / index / commodity symbols (e.g. VOLCAR-B.ST, BRK-B, ^GSPC, GC=F)
+  if (/[.^=-]/.test(cleaned)) return true;
+  // Pure alphanumeric tickers without exchange suffix are at most 5 characters (e.g. AAPL, GOOGL, MSFT, V)
+  return cleaned.length <= 5;
 }
 
 function loadCanonicalRegistry(): Record<string, string> {
@@ -235,6 +314,9 @@ export function resolveTickerFromName(
 ): string | null {
   const normalized = normalizeStockName(rawValue);
   if (!normalized) return null;
+
+  const aliasHit = resolveAliasTicker(normalized);
+  if (aliasHit) return aliasHit;
 
   const key = getStockNameKey(normalized);
   const upper = normalized.toUpperCase();

@@ -372,7 +372,7 @@ export function StockTechnicalChart({
             </button>
           )}
 
-          {trades.length > 0 && (
+          {(trades.length > 0 || Boolean(holding)) && (
             <button
               type="button"
               role="switch"
@@ -397,7 +397,8 @@ export function StockTechnicalChart({
                 />
               </span>
               <span>
-                My Trades: {showTrades ? 'On' : 'Off'} ({mappedMarkers.length}/{trades.length})
+                My Trades: {showTrades ? 'On' : 'Off'} (
+                {trades.length > 0 ? `${mappedMarkers.length}/${trades.length}` : '0 logged'})
               </span>
             </button>
           )}

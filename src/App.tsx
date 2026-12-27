@@ -32,6 +32,7 @@ import {
   MarketQuote,
   NavSection,
   PriceAlertRule,
+  SheetHoldingRecord,
   SheetTabInfo,
   Trade,
   WatchlistAssetType,
@@ -42,6 +43,7 @@ import {
   DEFAULT_COLUMN_MAP,
   DEFAULT_HEADERS,
   DIVIDEND_TAB_NAME,
+  HOLDINGS_TAB_NAME,
   WATCHLIST_TAB_NAME,
   appendDividendsBatchToSheet,
   appendFundToSheet,
@@ -55,24 +57,29 @@ import {
   deleteWatchlistItemFromSheet,
   ensureDividendsTab,
   ensureFundTab,
+  ensureHoldingsTab,
   ensureTradeMetricColumns,
   ensureWatchlistTab,
   getDefaultFundTabName,
   getSpreadsheetMetadata,
   readDividendsFromSheet,
   readFundsFromSheet,
+  readHoldingsFromSheet,
   readTradesFromSheet,
   readWatchlistFromSheet,
   updateFundInSheet,
   updateTradeInSheet,
   updateWatchlistItemInSheet,
+  writeHoldingsToSheet,
 } from './services/googleSheets';
 import { fetchFxRates, fetchMarketQuotes, searchMarketTickers } from './services/marketApi';
 import { inferCurrencyFromTicker, resolveSecurityCurrency } from './utils/avanzaFees';
 import {
   looksLikeTicker,
   registerCanonicalStockName,
+  resolveAliasTicker,
   resolveCanonicalStockName,
+  resolveTickerFromName,
 } from './utils/stockNameResolver';
 import {
   BrowserNotificationPermission,
@@ -82,7 +89,9 @@ import {
   sendBrowserNotification,
 } from './services/notifications';
 import {
+  buildUpdatedSheetHoldings,
   computePortfolio,
+  computePortfolioWithHoldingsTab,
   formatCurrency,
   formatPercent,
   formatTimeShort,
@@ -183,6 +192,10 @@ export default function App() {
   const [sheetWatchlist, setSheetWatchlist] = useState<WatchlistItem[]>([]);
   const [watchlistTab, setWatchlistTab] = useState<SheetTabInfo | null>(null);
   const watchlistAutoSyncKeyRef = useRef<string>('');
+  const [sheetHoldings, setSheetHoldings] = useState<SheetHoldingRecord[]>([]);
+  const [holdingsTab, setHoldingsTab] = useState<SheetTabInfo | null>(null);
+  const [syncingHoldingsTab, setSyncingHoldingsTab] = useState(false);
+  const holdingsAutoInitKeyRef = useRef<string>('');
 
   const [columnMap, setColumnMap] = useState<ColumnMapping>(DEFAULT_COLUMN_MAP);
   const [sheetIsEmpty, setSheetIsEmpty] = useState(false);
@@ -312,27 +325,36 @@ export default function App() {
     setSessionExpired(true);
   }, []);
 
-  // Load trades and dividends from Google Sheet
+  // Load trades, holdings, dividends, funds, and watchlist from Google Sheet
   const loadTrades = useCallback(
     async (token: string, sheet: ConnectedSheet) => {
       setLoadingSheet(true);
       setSheetError(null);
       try {
-        const [tradeRes, divRes, mfRes, etfRes, wlRes] = await Promise.all([
+        const [tradeRes, divRes, mfRes, etfRes, wlRes, holdingsRes] = await Promise.all([
           readTradesFromSheet(token, sheet.spreadsheetId, sheet.tabName),
           readDividendsFromSheet(token, sheet.spreadsheetId, sheet.tabs),
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'MUTUAL_FUND'),
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'ETF'),
           readWatchlistFromSheet(token, sheet.spreadsheetId, sheet.tabs),
+          readHoldingsFromSheet(token, sheet.spreadsheetId, sheet.tabs),
         ]);
         let resolvedTrades = tradeRes.trades;
+        let resolvedSheetHoldings = holdingsRes.records;
         const unresolvedNameHints = new Map<string, string>();
         for (const t of resolvedTrades) {
-          if (!looksLikeTicker(t.ticker) && t.stockName && !unresolvedNameHints.has(t.stockName)) {
-            if (t.currency && t.currency.trim()) {
-              unresolvedNameHints.set(t.stockName, t.currency.trim().toUpperCase());
-            } else {
-              unresolvedNameHints.set(t.stockName, '');
+          if (!looksLikeTicker(t.ticker) && (t.stockName || t.ticker)) {
+            const key = t.stockName || t.ticker;
+            if (!unresolvedNameHints.has(key)) {
+              unresolvedNameHints.set(key, t.currency ? t.currency.trim().toUpperCase() : '');
+            }
+          }
+        }
+        for (const h of resolvedSheetHoldings) {
+          if (!looksLikeTicker(h.ticker) && (h.stockName || h.ticker)) {
+            const key = h.stockName || h.ticker;
+            if (!unresolvedNameHints.has(key)) {
+              unresolvedNameHints.set(key, h.currency ? h.currency.trim().toUpperCase() : '');
             }
           }
         }
@@ -340,6 +362,8 @@ export default function App() {
         if (unresolvedNames.length > 0) {
           const searchEntries = await Promise.all(
             unresolvedNames.map(async (name) => {
+              const alias = resolveAliasTicker(name);
+              if (alias) return [name, alias] as const;
               const hits = await searchMarketTickers(name).catch(() => []);
               const expectedCur = unresolvedNameHints.get(name);
               const currencyMatched =
@@ -368,10 +392,18 @@ export default function App() {
           });
           if (resolvedMap.size > 0) {
             resolvedTrades = resolvedTrades.map((t) => {
-              if (!looksLikeTicker(t.ticker) && t.stockName && resolvedMap.has(t.stockName)) {
-                return { ...t, ticker: resolvedMap.get(t.stockName)! };
+              const key = t.stockName || t.ticker;
+              if (!looksLikeTicker(t.ticker) && key && resolvedMap.has(key)) {
+                return { ...t, ticker: resolvedMap.get(key)! };
               }
               return t;
+            });
+            resolvedSheetHoldings = resolvedSheetHoldings.map((h) => {
+              const key = h.stockName || h.ticker;
+              if (!looksLikeTicker(h.ticker) && key && resolvedMap.has(key)) {
+                return { ...h, ticker: resolvedMap.get(key)! };
+              }
+              return h;
             });
           }
         }
@@ -392,6 +424,9 @@ export default function App() {
 
         setSheetWatchlist(wlRes.items);
         setWatchlistTab(wlRes.tab);
+
+        setSheetHoldings(resolvedSheetHoldings);
+        setHoldingsTab(holdingsRes.tab);
       } catch (err: any) {
         if (err?.name === 'AuthExpiredError') {
           handleAuthExpired();
@@ -541,6 +576,108 @@ export default function App() {
     };
   }, [accessToken, connectedSheet, activeNav, watchlistTab, watchlistItems, loadingSheet, handleAuthExpired, pushToast]);
 
+  // Auto-ensure the "Holdings" tab exists in Google Sheets and populate from Trades when empty
+  useEffect(() => {
+    if (!accessToken || !connectedSheet || loadingSheet) return;
+    if (holdingsTab && (sheetHoldings.length > 0 || trades.length === 0)) {
+      holdingsAutoInitKeyRef.current = `${connectedSheet.spreadsheetId}:${holdingsTab.sheetId}:${sheetHoldings.length}:${trades.length}`;
+      return;
+    }
+
+    const syncKey = `${connectedSheet.spreadsheetId}:${holdingsTab?.sheetId ?? 'none'}:${sheetHoldings.length}:${trades.length}`;
+    if (holdingsAutoInitKeyRef.current === syncKey) return;
+    holdingsAutoInitKeyRef.current = syncKey;
+
+    let cancelled = false;
+
+    const initHoldingsTab = async () => {
+      try {
+        const ensured = await ensureHoldingsTab(
+          accessToken,
+          connectedSheet.spreadsheetId,
+          connectedSheet.tabs
+        );
+        if (cancelled) return;
+
+        const existingRes = await readHoldingsFromSheet(
+          accessToken,
+          connectedSheet.spreadsheetId,
+          ensured.tabs
+        );
+        if (cancelled) return;
+
+        let finalRecords = existingRes.records;
+        let populated = false;
+
+        if (finalRecords.length === 0 && trades.length > 0) {
+          const initialRows = buildUpdatedSheetHoldings({
+            mode: 'init',
+            prevTrades: [],
+            nextTrades: trades,
+            prevSheetHoldings: [],
+            quotes,
+            avanzaClass,
+            fxRatesToSek,
+          });
+          if (initialRows.length > 0) {
+            await writeHoldingsToSheet(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              ensured.tab.title,
+              initialRows
+            );
+            if (cancelled) return;
+            const reread = await readHoldingsFromSheet(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              ensured.tabs
+            );
+            if (cancelled) return;
+            finalRecords = reread.records;
+            populated = true;
+          }
+        }
+
+        setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
+        setHoldingsTab(ensured.tab);
+        setSheetHoldings(finalRecords);
+
+        if (ensured.created || populated) {
+          pushToast(
+            'Holdings Tab Ready',
+            populated
+              ? `Saved ${finalRecords.length} open position${finalRecords.length === 1 ? '' : 's'} into "${ensured.tab.title}".`
+              : `Created "${ensured.tab.title}" tab in "${connectedSheet.title}".`,
+            'gain'
+          );
+        }
+      } catch (err: any) {
+        if (err?.name === 'AuthExpiredError') {
+          handleAuthExpired();
+          return;
+        }
+        holdingsAutoInitKeyRef.current = '';
+      }
+    };
+
+    void initHoldingsTab();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    accessToken,
+    connectedSheet,
+    holdingsTab,
+    sheetHoldings.length,
+    trades,
+    loadingSheet,
+    quotes,
+    avanzaClass,
+    fxRatesToSek,
+    handleAuthExpired,
+    pushToast,
+  ]);
+
   const handleDeleteDividend = async (dividend: DividendRecord) => {
     if (!accessToken || !connectedSheet || !dividendTab) return;
     try {
@@ -634,6 +771,13 @@ export default function App() {
         if (inferred) set.add(inferred);
       }
     });
+    sheetHoldings.forEach((h) => {
+      if (h.currency) set.add(h.currency.toUpperCase());
+      if (h.ticker) {
+        const inferred = inferCurrencyFromTicker(h.ticker);
+        if (inferred) set.add(inferred);
+      }
+    });
     mutualFunds.forEach((r) => {
       if (r.currency) set.add(r.currency.toUpperCase());
     });
@@ -644,7 +788,7 @@ export default function App() {
       if (q && !q.isFallback && q.currency) set.add(q.currency.toUpperCase());
     });
     return Array.from(set).sort().join(',');
-  }, [trades, mutualFunds, etfs, quotes]);
+  }, [trades, sheetHoldings, mutualFunds, etfs, quotes]);
 
   useEffect(() => {
     let active = true;
@@ -669,10 +813,20 @@ export default function App() {
     };
   }, [fxCurrenciesKey]);
 
-  // Compute holdings & portfolio summary with dividends and Avanza courtage fees
+  // Compute holdings & portfolio summary using Google Sheets Holdings tab (supporting pre-existing holdings) + dividends + courtage
   const { holdings, summary } = useMemo(
-    () => computePortfolio(trades, quotes, avanzaClass, fxRatesToSek, dividends),
-    [trades, quotes, avanzaClass, fxRatesToSek, dividends]
+    () =>
+      sheetHoldings.length > 0
+        ? computePortfolioWithHoldingsTab(
+            trades,
+            sheetHoldings,
+            quotes,
+            avanzaClass,
+            fxRatesToSek,
+            dividends
+          )
+        : computePortfolio(trades, quotes, avanzaClass, fxRatesToSek, dividends),
+    [trades, sheetHoldings, quotes, avanzaClass, fxRatesToSek, dividends]
   );
 
   // Compute Mutual Fund & ETF holdings and summaries
@@ -797,11 +951,14 @@ export default function App() {
     };
   }, [summary, holdings.length, trades.length, mutualFunds.length, mutualFundHoldings.length, mutualFundSummary, etfs.length, etfHoldings.length, etfSummary, fxRatesToSek]);
 
-  // Gather all symbols to stream / load quotes for (all global indexes & gold + stocks + mutual funds + ETFs)
+  // Gather all symbols to stream / load quotes for (all global indexes & gold + stocks + pre-existing holdings + mutual funds + ETFs)
   const watchedSymbols = useMemo(() => {
     const set = new Set<string>(BENCHMARK_SYMBOLS);
     trades.forEach((t) => {
-      if (t.ticker) set.add(t.ticker.trim().toUpperCase());
+      if (t.ticker && looksLikeTicker(t.ticker)) set.add(t.ticker.trim().toUpperCase());
+    });
+    sheetHoldings.forEach((h) => {
+      if (h.ticker && looksLikeTicker(h.ticker)) set.add(h.ticker.trim().toUpperCase());
     });
     mutualFunds.forEach((r) => {
       if (r.ticker) set.add(r.ticker.trim().toUpperCase());
@@ -810,7 +967,7 @@ export default function App() {
       if (r.ticker) set.add(r.ticker.trim().toUpperCase());
     });
     return Array.from(set);
-  }, [trades, mutualFunds, etfs]);
+  }, [trades, sheetHoldings, mutualFunds, etfs]);
 
   // Evaluate automated price alerts against newly fetched real-time quotes
   const evaluatePriceAlerts = useCallback(
@@ -974,6 +1131,9 @@ export default function App() {
     setAccessToken(null);
     setConnectedSheet(null);
     setTrades([]);
+    setSheetHoldings([]);
+    setHoldingsTab(null);
+    holdingsAutoInitKeyRef.current = '';
     setSessionExpired(false);
   };
 
@@ -1064,6 +1224,127 @@ export default function App() {
     setTradeModalOpen(true);
   };
 
+  const syncHoldingsTabAfterTradeMutation = useCallback(
+    async (
+      token: string,
+      sheet: ConnectedSheet,
+      params: {
+        mode: 'add' | 'edit' | 'delete';
+        prevTrades: Trade[];
+        addedOrUpdatedTrade?: Omit<Trade, 'rowIndex'>;
+        oldTrade?: Trade;
+      }
+    ): Promise<ConnectedSheet> => {
+      const ensured = await ensureHoldingsTab(token, sheet.spreadsheetId, sheet.tabs);
+      const updatedSheet: ConnectedSheet = { ...sheet, tabs: ensured.tabs };
+      const [freshTradesRes, freshHoldingsRes] = await Promise.all([
+        readTradesFromSheet(token, sheet.spreadsheetId, sheet.tabName),
+        readHoldingsFromSheet(token, sheet.spreadsheetId, ensured.tabs),
+      ]);
+
+      const nextTrades = freshTradesRes.trades.map((t) => {
+        if (looksLikeTicker(t.ticker)) return t;
+        const resolved = resolveTickerFromName(t.stockName || t.ticker, { quotes, existingTrades: params.prevTrades });
+        return resolved ? { ...t, ticker: resolved } : t;
+      });
+      const prevSheetHoldings = freshHoldingsRes.records.map((h) => {
+        if (looksLikeTicker(h.ticker)) return h;
+        const resolved = resolveTickerFromName(h.stockName || h.ticker, { quotes, existingTrades: nextTrades });
+        return resolved ? { ...h, ticker: resolved } : h;
+      });
+
+      const nextRows = buildUpdatedSheetHoldings({
+        mode: params.mode,
+        prevTrades: params.prevTrades,
+        nextTrades,
+        addedOrUpdatedTrade: params.addedOrUpdatedTrade,
+        oldTrade: params.oldTrade,
+        prevSheetHoldings,
+        quotes,
+        avanzaClass,
+        fxRatesToSek,
+      });
+
+      await writeHoldingsToSheet(token, sheet.spreadsheetId, ensured.tab.title, nextRows);
+      setConnectedSheet(updatedSheet);
+      setHoldingsTab(ensured.tab);
+      return updatedSheet;
+    },
+    [quotes, avanzaClass, fxRatesToSek]
+  );
+
+  const handleSyncHoldingsToSheet = useCallback(async () => {
+    if (!accessToken || !connectedSheet) return;
+    setSyncingHoldingsTab(true);
+    try {
+      const ensured = await ensureHoldingsTab(
+        accessToken,
+        connectedSheet.spreadsheetId,
+        connectedSheet.tabs
+      );
+      const updatedSheet: ConnectedSheet = { ...connectedSheet, tabs: ensured.tabs };
+      const [freshTradesRes, freshHoldingsRes] = await Promise.all([
+        readTradesFromSheet(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabName),
+        readHoldingsFromSheet(accessToken, connectedSheet.spreadsheetId, ensured.tabs),
+      ]);
+
+      const nextRows =
+        freshHoldingsRes.records.length === 0
+          ? buildUpdatedSheetHoldings({
+              mode: 'init',
+              prevTrades: [],
+              nextTrades: freshTradesRes.trades,
+              prevSheetHoldings: [],
+              quotes,
+              avanzaClass,
+              fxRatesToSek,
+            })
+          : buildUpdatedSheetHoldings({
+              mode: 'edit',
+              prevTrades: freshTradesRes.trades,
+              nextTrades: freshTradesRes.trades,
+              prevSheetHoldings: freshHoldingsRes.records,
+              quotes,
+              avanzaClass,
+              fxRatesToSek,
+            });
+
+      await writeHoldingsToSheet(
+        accessToken,
+        connectedSheet.spreadsheetId,
+        ensured.tab.title,
+        nextRows
+      );
+      setConnectedSheet(updatedSheet);
+      setHoldingsTab(ensured.tab);
+      await loadTrades(accessToken, updatedSheet);
+      pushToast(
+        'Holdings Tab Synced',
+        `Saved ${nextRows.length} position${nextRows.length === 1 ? '' : 's'} with live valuations into "${ensured.tab.title}".`,
+        'gain'
+      );
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') {
+        handleAuthExpired();
+        return;
+      }
+      const msg = err?.message || `Failed to sync "${HOLDINGS_TAB_NAME}" tab.`;
+      setSheetError(msg);
+      pushToast('Holdings Sync Failed', msg, 'loss');
+    } finally {
+      setSyncingHoldingsTab(false);
+    }
+  }, [
+    accessToken,
+    connectedSheet,
+    quotes,
+    avanzaClass,
+    fxRatesToSek,
+    loadTrades,
+    pushToast,
+    handleAuthExpired,
+  ]);
+
   const handleSubmitTradeForm = (
     tradeInput: Omit<Trade, 'rowIndex'>,
     currency: string,
@@ -1098,9 +1379,11 @@ export default function App() {
     };
 
     if (editingRowIndex) {
+      const oldTradeSnapshot = trades.find((t) => t.rowIndex === editingRowIndex);
+      const prevTradesSnapshot = [...trades];
       setConfirmRequest({
         title: `Update Row #${editingRowIndex} in Google Sheet`,
-        description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${connectedSheet.tabName}) with these updated transaction details?`,
+        description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${connectedSheet.tabName}) and update the "${holdingsTab?.title || HOLDINGS_TAB_NAME}" tab?`,
         details: [
           `Stock (Col B): ${tradeToSave.stockName} (${tradeToSave.ticker})`,
           `Action: ${tradeToSave.type} ${tradeToSave.shares} @ ${formatCurrency(tradeToSave.price, origCurrency)} (${sekLabel})`,
@@ -1109,7 +1392,7 @@ export default function App() {
           `Net Total: ${formatCurrency(net, origCurrency)}`,
           tradeToSave.notes ? `Notes: ${tradeToSave.notes}` : 'Notes: (empty)',
         ],
-        confirmLabel: 'Update Row in Sheet',
+        confirmLabel: 'Update Row & Holdings',
         variant: 'primary',
         onConfirm: async () => {
           try {
@@ -1127,16 +1410,30 @@ export default function App() {
               { ...tradeToSave, rowIndex: editingRowIndex },
               activeMapping
             );
+            const updatedSheet = await syncHoldingsTabAfterTradeMutation(
+              accessToken,
+              connectedSheet,
+              {
+                mode: 'edit',
+                prevTrades: prevTradesSnapshot,
+                addedOrUpdatedTrade: tradeToSave,
+                oldTrade: oldTradeSnapshot,
+              }
+            );
             setTradeModalOpen(false);
             setEditingTrade(null);
-            await loadTrades(accessToken, connectedSheet);
+            await loadTrades(accessToken, updatedSheet);
             void fetchMarketQuotes([tradeToSave.ticker], { forceLive: true }).then((res) => {
               const q = res.quotes[tradeToSave.ticker.toUpperCase()];
               if (q && res.sources[tradeToSave.ticker.toUpperCase()] !== 'fallback') {
                 setQuotes((prev) => ({ ...prev, [tradeToSave.ticker.toUpperCase()]: q }));
               }
             });
-            pushToast('Trade Updated', `Row #${editingRowIndex} (${tradeToSave.stockName}) saved to Google Sheet.`, 'info');
+            pushToast(
+              'Trade & Holdings Updated',
+              `Row #${editingRowIndex} (${tradeToSave.stockName}) and "${HOLDINGS_TAB_NAME}" tab synced.`,
+              'info'
+            );
           } catch (err: any) {
             if (err?.name === 'AuthExpiredError') {
               handleAuthExpired();
@@ -1147,9 +1444,10 @@ export default function App() {
         },
       });
     } else {
+      const prevTradesSnapshot = [...trades];
       setConfirmRequest({
         title: `Append ${tradeToSave.type} Order to Google Sheet`,
-        description: `Add this new transaction row to "${connectedSheet.title}" (${connectedSheet.tabName})?`,
+        description: `Add this transaction row to "${connectedSheet.title}" (${connectedSheet.tabName}) and auto-update the "${holdingsTab?.title || HOLDINGS_TAB_NAME}" tab?`,
         details: [
           `Stock (Col B): ${tradeToSave.stockName} (${tradeToSave.ticker})`,
           `Order: ${tradeToSave.type} ${tradeToSave.shares} @ ${formatCurrency(tradeToSave.price, origCurrency)} (${sekLabel})`,
@@ -1158,7 +1456,7 @@ export default function App() {
           `Net Total: ${formatCurrency(net, origCurrency)}`,
           tradeToSave.notes ? `Notes: ${tradeToSave.notes}` : 'Notes: (none)',
         ],
-        confirmLabel: 'Save Trade to Sheet',
+        confirmLabel: 'Save Trade & Update Holdings',
         variant: 'primary',
         onConfirm: async () => {
           try {
@@ -1176,8 +1474,17 @@ export default function App() {
               tradeToSave,
               activeMapping
             );
+            const updatedSheet = await syncHoldingsTabAfterTradeMutation(
+              accessToken,
+              connectedSheet,
+              {
+                mode: 'add',
+                prevTrades: prevTradesSnapshot,
+                addedOrUpdatedTrade: tradeToSave,
+              }
+            );
             setTradeModalOpen(false);
-            await loadTrades(accessToken, connectedSheet);
+            await loadTrades(accessToken, updatedSheet);
             void fetchMarketQuotes([tradeInput.ticker], { forceLive: true }).then((res) => {
               const q = res.quotes[tradeInput.ticker.toUpperCase()];
               if (q && res.sources[tradeInput.ticker.toUpperCase()] !== 'fallback') {
@@ -1185,8 +1492,8 @@ export default function App() {
               }
             });
             pushToast(
-              `${tradeInput.type} Order Recorded`,
-              `${tradeInput.shares} ${tradeInput.ticker} appended to "${connectedSheet.title}".`,
+              `${tradeInput.type} Order & Holdings Synced`,
+              `${tradeInput.shares} ${tradeInput.ticker} saved and "${HOLDINGS_TAB_NAME}" tab updated.`,
               tradeInput.type === 'BUY' ? 'gain' : 'info'
             );
           } catch (err: any) {
@@ -1203,15 +1510,16 @@ export default function App() {
 
   const handleRequestDeleteTrade = (trade: Trade) => {
     if (!accessToken || !connectedSheet) return;
+    const prevTradesSnapshot = [...trades];
     setConfirmRequest({
       title: `Delete Row #${trade.rowIndex} from Google Sheet?`,
-      description: `Permanently delete this transaction row from "${connectedSheet.title}" (${connectedSheet.tabName})? This will remove the row directly from your Google Spreadsheet.`,
+      description: `Permanently delete this transaction row from "${connectedSheet.title}" (${connectedSheet.tabName}) and recalculate the "${holdingsTab?.title || HOLDINGS_TAB_NAME}" tab?`,
       details: [
         `Sheet Row: #${trade.rowIndex}`,
         `Trade: ${trade.type} ${trade.shares} ${trade.ticker} @ ${formatCurrency(trade.price, resolveSecurityCurrency(trade.ticker, quotes[trade.ticker], trade.currency))}`,
         `Date: ${trade.date}`,
       ],
-      confirmLabel: 'Delete Row',
+      confirmLabel: 'Delete Row & Update Holdings',
       variant: 'danger',
       onConfirm: async () => {
         try {
@@ -1221,8 +1529,21 @@ export default function App() {
             connectedSheet.sheetId,
             trade.rowIndex
           );
-          await loadTrades(accessToken, connectedSheet);
-          pushToast('Row Deleted', `Removed ${trade.ticker} row #${trade.rowIndex} from Google Sheet.`, 'loss');
+          const updatedSheet = await syncHoldingsTabAfterTradeMutation(
+            accessToken,
+            connectedSheet,
+            {
+              mode: 'delete',
+              prevTrades: prevTradesSnapshot,
+              oldTrade: trade,
+            }
+          );
+          await loadTrades(accessToken, updatedSheet);
+          pushToast(
+            'Row Deleted & Holdings Updated',
+            `Removed ${trade.ticker} row #${trade.rowIndex} and updated "${HOLDINGS_TAB_NAME}" tab.`,
+            'loss'
+          );
         } catch (err: any) {
           if (err?.name === 'AuthExpiredError') {
             handleAuthExpired();
@@ -1807,6 +2128,10 @@ export default function App() {
             <HoldingsView
               holdings={holdings}
               summary={summary}
+              hasHoldingsTab={Boolean(holdingsTab)}
+              holdingsTabName={holdingsTab?.title || null}
+              syncingHoldingsTab={syncingHoldingsTab}
+              onSyncHoldingsTab={handleSyncHoldingsToSheet}
               mutualFunds={mutualFunds}
               mutualFundHoldings={mutualFundHoldings}
               mutualFundSummary={mutualFundSummary}
@@ -1823,7 +2148,11 @@ export default function App() {
               loading={loadingSheet}
               darkMode={darkMode}
               onInspectTicker={(sym) => {
-                setSelectedTrendSymbol(sym);
+                const resolvedSym =
+                  resolveAliasTicker(sym) ||
+                  resolveTickerFromName(sym, { quotes, existingTrades: trades }) ||
+                  sym;
+                setSelectedTrendSymbol(resolvedSym);
                 setInspectToken((n) => n + 1);
                 setActiveNav('trends');
               }}

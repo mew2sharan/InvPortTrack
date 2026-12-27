@@ -111,10 +111,20 @@ const YAHOO_HEADERS = {
   Accept: 'application/json',
 };
 
+const SERVER_SYMBOL_ALIASES: Record<string, string> = {
+  VOLVOCARS: 'VOLCAR-B.ST',
+  VOLVOCAR: 'VOLCAR-B.ST',
+  NOVONORDISK: 'NOVO-B.CO',
+  INVESTORAB: 'INVE-B.ST',
+  HANDELSBANKEN: 'SHB-A.ST',
+  SWEDBANK: 'SWED-A.ST',
+};
+
 function sanitizeSymbol(raw: string): string | null {
   const trimmed = raw.trim().toUpperCase();
-  if (!SYMBOL_REGEX.test(trimmed)) return null;
-  return trimmed;
+  const mapped = SERVER_SYMBOL_ALIASES[trimmed] || trimmed;
+  if (!SYMBOL_REGEX.test(mapped)) return null;
+  return mapped;
 }
 
 function inferCurrencyFromSuffix(symbol?: string): string {
@@ -492,10 +502,31 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
       });
     }
 
-    // Compute true SMA50, SMA200, RSI14, and MACD across full lookback history before slicing
-    const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(allRaw.map((p) => p.close));
+    // Deduplicate daily bars by isoDate (keeping latest timestamp) and sort ascending
+    let cleanedRaw = allRaw;
+    if (range !== '1d' && range !== '5d') {
+      const byIso = new Map<string, (typeof allRaw)[number]>();
+      for (const row of allRaw) {
+        byIso.set(row.isoDate, row);
+      }
+      cleanedRaw = Array.from(byIso.values()).sort((a, b) => a.timestamp - b.timestamp);
 
-    const enrichedAll: ChartPoint[] = allRaw.map((p, idx) => ({
+      // Trim today's live in-progress session bar so historical charts end cleanly at previous day closing
+      const todayUtc = new Date().toISOString().slice(0, 10);
+      const stateUpper = String(meta.marketState || '').toUpperCase();
+      if (
+        cleanedRaw.length >= 3 &&
+        (stateUpper === 'REGULAR' || stateUpper === 'PRE') &&
+        cleanedRaw[cleanedRaw.length - 1].isoDate >= todayUtc
+      ) {
+        cleanedRaw = cleanedRaw.slice(0, -1);
+      }
+    }
+
+    // Compute true SMA50, SMA200, RSI14, and MACD across full lookback history before slicing
+    const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(cleanedRaw.map((p) => p.close));
+
+    const enrichedAll: ChartPoint[] = cleanedRaw.map((p, idx) => ({
       ...p,
       sma50: sma50[idx],
       sma200: sma200[idx],
@@ -1369,22 +1400,43 @@ async function createServer() {
   });
 
   app.get('/api/market/chart/:symbol', async (req, res) => {
-    const symbol = sanitizeSymbol(req.params.symbol || '');
-    if (!symbol) {
-      res.status(400).json({ error: 'Invalid ticker symbol.' });
-      return;
-    }
-
+    const rawParam = String(req.params.symbol || '').trim();
+    const symbol = sanitizeSymbol(rawParam);
     const rawRange = String(req.query.range || '1mo').toLowerCase();
     const range = RANGE_CONFIGS[rawRange] ? rawRange : '1mo';
 
-    const chart = await fetchYahooChart(symbol, range);
-    if (!chart) {
-      res.status(404).json({ error: `Unable to load market chart for ${symbol}.` });
-      return;
+    if (symbol) {
+      const chart = await fetchYahooChart(symbol, range);
+      if (chart) {
+        res.json(chart);
+        return;
+      }
     }
 
-    res.json(chart);
+    // Fallback: try Yahoo Search if caller passed a company name or unmapped symbol
+    try {
+      const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(rawParam)}&quotesCount=5&newsCount=0&enableFuzzyQuery=true`;
+      const sRes = await fetch(searchUrl, { headers: YAHOO_HEADERS });
+      if (sRes.ok) {
+        const sJson = (await sRes.json()) as any;
+        const quotes = Array.isArray(sJson?.quotes) ? sJson.quotes : [];
+        const hit = quotes.find(
+          (item: any) =>
+            item?.symbol && ['EQUITY', 'ETF', 'INDEX', 'MUTUALFUND', 'CRYPTOCURRENCY'].includes(item.quoteType)
+        );
+        if (hit?.symbol) {
+          const chart = await fetchYahooChart(String(hit.symbol).toUpperCase(), range);
+          if (chart) {
+            res.json(chart);
+            return;
+          }
+        }
+      }
+    } catch {
+      // ignore search error
+    }
+
+    res.status(404).json({ error: `Unable to load market chart for ${symbol || rawParam}.` });
   });
 
   app.get('/api/market/dividends', async (req, res) => {

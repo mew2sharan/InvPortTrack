@@ -7,6 +7,7 @@ import {
   Layers,
   LineChart,
   Plus,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import {
@@ -76,6 +77,10 @@ interface HoldingsViewProps {
   onOpenNewFundTrade: (category: AssetCategory, ticker?: string) => void;
   onEditFundRecord: (record: FundRecord) => void;
   onDeleteFundRecord: (record: FundRecord) => void;
+  hasHoldingsTab?: boolean;
+  holdingsTabName?: string | null;
+  syncingHoldingsTab?: boolean;
+  onSyncHoldingsTab?: () => void;
 }
 
 const KIND_LABELS: Record<HoldingKind, string> = {
@@ -127,6 +132,10 @@ export function HoldingsView({
   onOpenNewFundTrade,
   onEditFundRecord,
   onDeleteFundRecord,
+  hasHoldingsTab = false,
+  holdingsTabName = null,
+  syncingHoldingsTab = false,
+  onSyncHoldingsTab,
 }: HoldingsViewProps) {
   const [activeTab, setActiveTab] = useState<HoldingsTab>('all');
   const [search, setSearch] = useState('');
@@ -388,6 +397,18 @@ export function HoldingsView({
               <Plus className="h-3.5 w-3.5" />
               ETF
             </button>
+            {connectedSheet && onSyncHoldingsTab && (
+              <button
+                type="button"
+                onClick={onSyncHoldingsTab}
+                disabled={syncingHoldingsTab || loading}
+                title={`Update "${holdingsTabName || 'Holdings'}" tab in ${connectedSheet.title}`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-600 hover:text-blue-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-400 dark:hover:text-blue-400 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingHoldingsTab ? 'animate-spin' : ''}`} />
+                {hasHoldingsTab ? 'Sync Holdings Sheet' : 'Save Holdings Sheet'}
+              </button>
+            )}
           </div>
         )}
       </div>

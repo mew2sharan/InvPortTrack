@@ -8,6 +8,12 @@ import {
   WatchlistMetrics,
 } from '../types/portfolio';
 import { inferCurrencyFromTicker, normalizeCurrencyCode } from '../utils/avanzaFees';
+import {
+  COMPANY_NAME_ALIASES,
+  looksLikeTicker,
+  resolveAliasTicker,
+  resolveTickerFromName,
+} from '../utils/stockNameResolver';
 
 // Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
@@ -37,7 +43,14 @@ const BASELINE_PRICES: Record<string, { name: string; price: number; currency: s
   GLD: { name: 'SPDR Gold Shares', price: 332.44, currency: 'USD', exchange: 'ARCA' },
   'INVE-B.ST': { name: 'Investor AB ser. B', price: 426.15, currency: 'SEK', exchange: 'STO' },
   'VOLV-B.ST': { name: 'Volvo AB ser. B', price: 265.20, currency: 'SEK', exchange: 'STO' },
+  'VOLCAR-B.ST': { name: 'Volvo Car AB (publ.)', price: 24.50, currency: 'SEK', exchange: 'STO' },
   'EQT.ST': { name: 'EQT AB', price: 342.00, currency: 'SEK', exchange: 'STO' },
+  'SAAB-B.ST': { name: 'Saab AB', price: 240.00, currency: 'SEK', exchange: 'STO' },
+  'AZA.ST': { name: 'Avanza Bank Holding AB', price: 280.00, currency: 'SEK', exchange: 'STO' },
+  'HEXA-B.ST': { name: 'Hexagon AB ser. B', price: 112.00, currency: 'SEK', exchange: 'STO' },
+  'NIBE-B.ST': { name: 'NIBE Industrier AB ser. B', price: 48.00, currency: 'SEK', exchange: 'STO' },
+  'BOL.ST': { name: 'Boliden AB', price: 330.00, currency: 'SEK', exchange: 'STO' },
+  SPOT: { name: 'Spotify Technology S.A.', price: 460.00, currency: 'USD', exchange: 'NYSE' },
 };
 
 interface SnapshotDividendEntry {
@@ -107,6 +120,9 @@ function getBaseUrl(): string {
 const SYMBOL_ALIASES: Record<string, string> = {
   BTC: 'BTC-USD',
   ETH: 'ETH-USD',
+  VOLVOCARS: 'VOLCAR-B.ST',
+  VOLVOCAR: 'VOLCAR-B.ST',
+  NOVONORDISK: 'NOVO-B.CO',
 };
 
 function safeSymbolKey(symbol: string): string {
@@ -115,7 +131,7 @@ function safeSymbolKey(symbol: string): string {
 
 function resolveSnapshotSymbol(symbol: string): string {
   const upper = symbol.trim().toUpperCase();
-  return SYMBOL_ALIASES[upper] || upper;
+  return SYMBOL_ALIASES[upper] || resolveAliasTicker(symbol) || upper;
 }
 
 function normalizeCurrency(raw: unknown, symbol?: string): string {
@@ -765,8 +781,9 @@ function buildChartFromRawRows(
     currency: string;
     exchange: string;
     price: number;
+    marketState?: string;
   },
-  allRaw: Array<{
+  allRawInput: Array<{
     timestamp: number;
     isoDate: string;
     date: string;
@@ -778,6 +795,21 @@ function buildChartFromRawRows(
   }>,
   range: ChartRange
 ): MarketChartData {
+  // Deduplicate by isoDate (keeping latest timestamp) and sort ascending
+  const byIso = new Map<string, (typeof allRawInput)[number]>();
+  for (const row of allRawInput) {
+    byIso.set(row.isoDate, row);
+  }
+  let allRaw = Array.from(byIso.values()).sort((a, b) => a.timestamp - b.timestamp);
+
+  // Exclude today's still-open intraday daily bar so historical chart closes end cleanly at previous day closing
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const stateUpper = String(meta.marketState || '').toUpperCase();
+  const isLiveSession = stateUpper === 'REGULAR' || stateUpper === 'PRE';
+  if (allRaw.length >= 3 && isLiveSession && allRaw[allRaw.length - 1].isoDate >= todayUtc) {
+    allRaw = allRaw.slice(0, -1);
+  }
+
   const { sma50, sma200, rsi14, macd, macdSignal, macdHist } = computeTechnicalIndicators(
     allRaw.map((p) => p.close)
   );
@@ -806,7 +838,9 @@ function buildChartFromRawRows(
   const points = sliced.length >= 2 ? sliced : enrichedAll;
 
   const latestPoint = points[points.length - 1];
-  const price = meta.price > 0 ? meta.price : latestPoint?.close ?? 0;
+  const price = latestPoint?.close && !isLiveSession && meta.price > 0
+    ? meta.price
+    : latestPoint?.close ?? meta.price ?? 0;
   const baseClose = points[0]?.close ?? price;
   const change = price - baseClose;
   const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
@@ -933,6 +967,7 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
       currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price,
+      marketState: meta.marketState,
     },
     allRaw,
     range
@@ -959,12 +994,56 @@ async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Pro
   }
 }
 
+async function fetchChartByResolvedSymbol(
+  sym: string,
+  range: ChartRange,
+  forceRefresh: boolean
+): Promise<MarketChartData | null> {
+  const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
+  // 1. Live backend Express API proxy on hosted server / localhost
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(
+        `/api/market/chart/${encodeURIComponent(sym)}?range=${encodeURIComponent(range)}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as MarketChartData;
+        if (data && Array.isArray(data.points) && data.points.length > 0) {
+          return { ...data, isFallback: false };
+        }
+      }
+    } catch {
+      // Fall through to real static snapshot
+    }
+  }
+
+  // 2. Real static Yahoo Finance 5-year snapshot (works cleanly on GitHub Pages with zero CORS!)
+  const snapFile = await loadSnapshotChartFile(sym, forceRefresh);
+  if (snapFile) {
+    return buildChartFromSnapshotFile(snapFile, range);
+  }
+
+  // 3. Direct Yahoo Finance fallback (for custom tickers not yet in snapshot)
+  const directReal = await fetchRealYahooChartDirect(sym, range);
+  if (directReal && directReal.points.length > 0) {
+    return directReal;
+  }
+
+  return null;
+}
+
 export async function fetchMarketChart(
   symbol: string,
   range: ChartRange,
   forceRefresh = false
 ): Promise<MarketChartData> {
-  const upper = symbol.trim().toUpperCase();
+  const trimmed = symbol.trim();
+  const aliasResolved =
+    SYMBOL_ALIASES[trimmed.toUpperCase()] ||
+    resolveAliasTicker(trimmed) ||
+    (!looksLikeTicker(trimmed) ? resolveTickerFromName(trimmed) : null);
+  const upper = (aliasResolved || trimmed).toUpperCase();
   const cacheKey = `${upper}:${range}`;
   const now = Date.now();
 
@@ -975,43 +1054,39 @@ export async function fetchMarketChart(
     }
   }
 
-  const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+  const primary = await fetchChartByResolvedSymbol(upper, range, forceRefresh);
+  if (primary && primary.points.length > 0) {
+    clientChartCache.set(cacheKey, { data: primary, expiresAt: now + CHART_CACHE_TTL_MS });
+    return primary;
+  }
 
-  // 1. Live backend Express API proxy on hosted server / localhost
-  if (!isGitHubPages) {
+  // If the symbol was actually a company name or unmapped symbol, try searching for a valid ticker
+  if (!aliasResolved || upper === trimmed.toUpperCase()) {
     try {
-      const res = await fetch(
-        `/api/market/chart/${encodeURIComponent(upper)}?range=${encodeURIComponent(range)}`
-      );
-      if (res.ok) {
-        const data = (await res.json()) as MarketChartData;
-        if (data && Array.isArray(data.points) && data.points.length > 0) {
-          const enriched: MarketChartData = { ...data, isFallback: false };
-          clientChartCache.set(cacheKey, { data: enriched, expiresAt: now + CHART_CACHE_TTL_MS });
-          return enriched;
+      const hits = await searchMarketTickers(trimmed);
+      const preferred =
+        hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF') || hits[0];
+      if (preferred?.symbol && preferred.symbol.toUpperCase() !== upper) {
+        const retried = await fetchChartByResolvedSymbol(
+          preferred.symbol.toUpperCase(),
+          range,
+          forceRefresh
+        );
+        if (retried && retried.points.length > 0) {
+          clientChartCache.set(cacheKey, { data: retried, expiresAt: now + CHART_CACHE_TTL_MS });
+          clientChartCache.set(`${retried.symbol.toUpperCase()}:${range}`, {
+            data: retried,
+            expiresAt: now + CHART_CACHE_TTL_MS,
+          });
+          return retried;
         }
       }
     } catch {
-      // Fall through to real static snapshot
+      // Fall through to empty fallback
     }
   }
 
-  // 2. Real static Yahoo Finance 5-year snapshot (works cleanly on GitHub Pages with zero CORS!)
-  const snapFile = await loadSnapshotChartFile(upper, forceRefresh);
-  if (snapFile) {
-    const data = buildChartFromSnapshotFile(snapFile, range);
-    clientChartCache.set(cacheKey, { data, expiresAt: now + CHART_CACHE_TTL_MS });
-    return data;
-  }
-
-  // 3. Direct Yahoo Finance fallback (for custom tickers not yet in snapshot)
-  const directReal = await fetchRealYahooChartDirect(upper, range);
-  if (directReal && directReal.points.length > 0) {
-    clientChartCache.set(cacheKey, { data: directReal, expiresAt: now + CHART_CACHE_TTL_MS });
-    return directReal;
-  }
-
-  // 4. Honest empty fallback ONLY if live backend, snapshot, and direct fetch are all unavailable
+  // Honest empty fallback ONLY if live backend, snapshot, and direct fetch are all unavailable
   const cachedQuote = clientQuoteCache.get(upper)?.data;
   const baseQ = cachedQuote || generateFallbackQuote(upper);
   return {
@@ -1038,6 +1113,7 @@ export async function fetchMarketChart(
 export async function searchMarketTickers(query: string): Promise<TickerSearchResult[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
+  const aliasMatch = resolveAliasTicker(q);
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
   if (!isGitHubPages) {
     try {
@@ -1054,8 +1130,26 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
   const snapshot = await loadSnapshotIndex();
   const source: Record<string, { name: string; exchange: string }> = snapshot?.quotes || BASELINE_PRICES;
   const results: TickerSearchResult[] = [];
+  const compactQ = q.replace(/[\s.,-]+/g, '');
+
+  if (aliasMatch) {
+    const info = source[aliasMatch] || BASELINE_PRICES[aliasMatch];
+    results.push({
+      symbol: aliasMatch,
+      name: info?.name || aliasMatch,
+      exchange: info?.exchange || '',
+      type: aliasMatch.startsWith('^') ? 'INDEX' : 'EQUITY',
+    });
+  }
+
   Object.entries(source).forEach(([symbol, info]) => {
-    if (symbol.toLowerCase().includes(q) || info.name.toLowerCase().includes(q)) {
+    if (aliasMatch && symbol === aliasMatch) return;
+    const compactName = info.name.toLowerCase().replace(/[\s.,-]+/g, '');
+    if (
+      symbol.toLowerCase().includes(q) ||
+      info.name.toLowerCase().includes(q) ||
+      (compactQ.length >= 4 && compactName.includes(compactQ))
+    ) {
       results.push({
         symbol,
         name: info.name,
@@ -1064,6 +1158,22 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
       });
     }
   });
+
+  // Check static alias table in case symbol wasn't in source map
+  Object.entries(COMPANY_NAME_ALIASES).forEach(([alias, sym]) => {
+    if ((alias.includes(q) || q.includes(alias)) && !results.some((r) => r.symbol === sym)) {
+      const info = source[sym] || BASELINE_PRICES[sym];
+      if (info) {
+        results.push({
+          symbol: sym,
+          name: info.name,
+          exchange: info.exchange,
+          type: 'EQUITY',
+        });
+      }
+    }
+  });
+
   return results.slice(0, 8);
 }
 

@@ -172,6 +172,21 @@ export interface Holding {
   hasLiveQuote: boolean;
 }
 
+export interface SheetHoldingRecord {
+  rowIndex: number; // 1-based row number in Holdings sheet tab
+  stockName: string;
+  ticker: string;
+  shares: number;
+  avgCost: number;
+  currency: string;
+  costBasis: number;
+  lastPrice?: number;
+  marketValue?: number;
+  totalReturn?: number;
+  returnPercent?: number;
+  source?: string; // e.g. 'Trades Ledger' | 'Pre-existing' | 'Pre-existing + Trades'
+}
+
 export interface PortfolioSummary {
   currency: string;
   isMultiCurrency: boolean;

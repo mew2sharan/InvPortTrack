@@ -4,6 +4,7 @@ import {
   DividendRecord,
   DriveSpreadsheet,
   FundRecord,
+  SheetHoldingRecord,
   SheetTabInfo,
   Trade,
   TradeType,
@@ -78,6 +79,20 @@ export const WATCHLIST_HEADERS = [
   'Notes',
   'AvgPE',
   'UserTargetPrice',
+];
+export const HOLDINGS_TAB_NAME = 'Holdings';
+export const HOLDINGS_HEADERS = [
+  'Stock Name',
+  'Ticker',
+  'Shares',
+  'Avg Cost',
+  'Currency',
+  'Cost Basis',
+  'Last Price',
+  'Market Value',
+  'Total Return',
+  'Return %',
+  'Source',
 ];
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
@@ -253,6 +268,12 @@ export async function createPortfolioSpreadsheet(
             gridProperties: { frozenRowCount: 1 },
           },
         },
+        {
+          properties: {
+            title: HOLDINGS_TAB_NAME,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
       ],
     }),
   });
@@ -263,18 +284,21 @@ export async function createPortfolioSpreadsheet(
   const thirdSheet = created.sheets?.[2]?.properties;
   const fourthSheet = created.sheets?.[3]?.properties;
   const fifthSheet = created.sheets?.[4]?.properties;
+  const sixthSheet = created.sheets?.[5]?.properties;
   const tabName = String(firstSheet?.title || cleanTab);
   const sheetId = Number(firstSheet?.sheetId ?? 0);
   const dividendSheetId = Number(secondSheet?.sheetId ?? 1);
   const mutualFundsSheetId = Number(thirdSheet?.sheetId ?? 2);
   const etfsSheetId = Number(fourthSheet?.sheetId ?? 3);
   const watchlistSheetId = Number(fifthSheet?.sheetId ?? 4);
+  const holdingsSheetId = Number(sixthSheet?.sheetId ?? 5);
 
   await initializeTabHeaders(accessToken, spreadsheetId, tabName);
   await initializeDividendHeaders(accessToken, spreadsheetId, DIVIDEND_TAB_NAME);
   await initializeFundHeaders(accessToken, spreadsheetId, MUTUAL_FUNDS_TAB_NAME);
   await initializeFundHeaders(accessToken, spreadsheetId, ETFS_TAB_NAME);
   await initializeWatchlistHeaders(accessToken, spreadsheetId, WATCHLIST_TAB_NAME);
+  await initializeHoldingsHeaders(accessToken, spreadsheetId, HOLDINGS_TAB_NAME);
 
   // Apply clean bold header styling so all tabs are immediately readable
   try {
@@ -375,6 +399,24 @@ export async function createPortfolioSpreadsheet(
                 fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
               },
             },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: holdingsSheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: HOLDINGS_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.92, green: 0.95, blue: 0.99 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
           ],
         }),
       }
@@ -419,6 +461,12 @@ export async function createPortfolioSpreadsheet(
         title: WATCHLIST_TAB_NAME,
         rowCount: Number(fifthSheet?.gridProperties?.rowCount ?? 1000),
         columnCount: Number(fifthSheet?.gridProperties?.columnCount ?? 26),
+      },
+      {
+        sheetId: holdingsSheetId,
+        title: HOLDINGS_TAB_NAME,
+        rowCount: Number(sixthSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(sixthSheet?.gridProperties?.columnCount ?? 26),
       },
     ],
   };
@@ -788,11 +836,15 @@ export async function readTradesFromSheet(
     let ticker = '';
     if (rawTicker && looksLikeTicker(rawTicker)) {
       ticker = rawTicker;
+    } else if (rawTicker) {
+      const resolvedFromTicker = resolveTickerFromName(rawTicker, { existingTrades: trades });
+      const resolvedFromName = rawStockName
+        ? resolveTickerFromName(rawStockName, { existingTrades: trades })
+        : null;
+      ticker = resolvedFromTicker || resolvedFromName || rawTicker;
     } else if (rawStockName) {
       const resolved = resolveTickerFromName(rawStockName, { existingTrades: trades });
       ticker = resolved || rawStockName.toUpperCase();
-    } else if (rawTicker) {
-      ticker = resolveTickerFromName(rawTicker, { existingTrades: trades }) || rawTicker;
     }
 
     if (!ticker) continue;
@@ -1845,4 +1897,324 @@ export async function deleteWatchlistItemFromSheet(
 ): Promise<void> {
   await deleteTradeFromSheet(accessToken, spreadsheetId, sheetId, rowIndex);
 }
+
+export async function initializeHoldingsHeaders(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName = HOLDINGS_TAB_NAME
+): Promise<void> {
+  const lastCol = colIndexToLetter(HOLDINGS_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [HOLDINGS_HEADERS],
+      }),
+    }
+  );
+}
+
+export async function ensureHoldingsTab(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTabs: SheetTabInfo[] = []
+): Promise<{ tab: SheetTabInfo; created: boolean; tabs: SheetTabInfo[] }> {
+  let freshTabs = existingTabs;
+  try {
+    const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+    freshTabs = meta.tabs;
+  } catch (err: any) {
+    if (err?.name === 'AuthExpiredError') throw err;
+  }
+
+  const existing =
+    freshTabs.find((t) => /^holdings?$/i.test(t.title.trim())) ||
+    freshTabs.find((t) => /\bholdings?\b/i.test(t.title));
+
+  if (existing) {
+    try {
+      const lastCol = colIndexToLetter(HOLDINGS_HEADERS.length - 1);
+      const checkRange = `${escapeTabName(existing.title)}!A1:${lastCol}1`;
+      const check = await googleFetch<{ values?: string[][] }>(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(checkRange)}`,
+        accessToken
+      );
+      const firstRow = check.values?.[0] || [];
+      if (firstRow.every((c) => !String(c ?? '').trim())) {
+        await initializeHoldingsHeaders(accessToken, spreadsheetId, existing.title);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') throw err;
+    }
+    return { tab: existing, created: false, tabs: freshTabs };
+  }
+
+  const res = await googleFetch<any>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: HOLDINGS_TAB_NAME,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const props = res?.replies?.[0]?.addSheet?.properties;
+  const newTab: SheetTabInfo = {
+    sheetId: Number(props?.sheetId ?? 0),
+    title: String(props?.title || HOLDINGS_TAB_NAME),
+    rowCount: Number(props?.gridProperties?.rowCount ?? 1000),
+    columnCount: Number(props?.gridProperties?.columnCount ?? 26),
+  };
+
+  await initializeHoldingsHeaders(accessToken, spreadsheetId, newTab.title);
+
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId: newTab.sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: HOLDINGS_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.92, green: 0.95, blue: 0.99 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+          ],
+        }),
+      }
+    );
+  } catch {
+    // optional formatting
+  }
+
+  return { tab: newTab, created: true, tabs: [...freshTabs, newTab] };
+}
+
+export async function readHoldingsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabs: SheetTabInfo[]
+): Promise<{ records: SheetHoldingRecord[]; tab: SheetTabInfo | null }> {
+  const tab =
+    tabs.find((t) => /^holdings?$/i.test(t.title.trim())) ||
+    tabs.find((t) => /\bholdings?\b/i.test(t.title)) ||
+    null;
+  if (!tab) {
+    return { records: [], tab: null };
+  }
+
+  const range = `${escapeTabName(tab.title)}!A1:K2000`;
+  const data = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const rows = data.values || [];
+  if (rows.length === 0) {
+    return { records: [], tab };
+  }
+
+  const headerRow = rows[0].map((h) => String(h || '').trim().toLowerCase());
+  const hasHeader = headerRow.some(
+    (h) =>
+      h.includes('stock') ||
+      h.includes('ticker') ||
+      h.includes('symbol') ||
+      h.includes('shares') ||
+      h.includes('qty')
+  );
+  const startIdx = hasHeader ? 1 : 0;
+
+  const findCol = (patterns: string[], fallback: number, exclude: string[] = []): number => {
+    const found = headerRow.findIndex(
+      (h) =>
+        h.length > 0 &&
+        !exclude.some((ex) => h.includes(ex)) &&
+        patterns.some((p) => h === p || h.includes(p))
+    );
+    return found !== -1 ? found : fallback;
+  };
+
+  const colName = hasHeader ? findCol(['stock name', 'name', 'company', 'stock'], 0, ['ticker']) : 0;
+  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'code'], 1, ['name']) : 1;
+  const colShares = hasHeader ? findCol(['shares', 'quantity', 'qty', 'units'], 2) : 2;
+  const colAvgCost = hasHeader ? findCol(['avg cost', 'average cost', 'avg', 'cost/share', 'price'], 3, ['basis', 'last']) : 3;
+  const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
+  const colCostBasis = hasHeader ? findCol(['cost basis', 'basis', 'invested'], 5) : 5;
+  const colLastPrice = hasHeader ? findCol(['last price', 'current price'], 6) : 6;
+  const colMarketVal = hasHeader ? findCol(['market value', 'value'], 7) : 7;
+  const colTotalRet = hasHeader ? findCol(['total return', 'return', 'pnl'], 8, ['%']) : 8;
+  const colRetPct = hasHeader ? findCol(['return %', 'return%', '%'], 9) : 9;
+  const colSource = hasHeader ? findCol(['source', 'origin', 'note'], 10) : 10;
+
+  const records: SheetHoldingRecord[] = [];
+  for (let i = startIdx; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
+
+    const rawName = normalizeStockName(String(row[colName] ?? ''));
+    const rawTicker = normalizeStockName(String(row[colTicker] ?? '')).toUpperCase();
+    const shares = Math.abs(parseNumericCell(row[colShares]));
+
+    if ((!rawName && !rawTicker) || shares <= 0) continue;
+
+    let ticker = '';
+    if (rawTicker && looksLikeTicker(rawTicker)) {
+      ticker = rawTicker;
+    } else if (rawTicker) {
+      ticker = resolveTickerFromName(rawTicker) || (rawName ? resolveTickerFromName(rawName) : null) || rawTicker;
+    } else if (rawName) {
+      ticker = resolveTickerFromName(rawName) || rawName.toUpperCase();
+    }
+    if (!ticker) continue;
+
+    const isKnownTicker = looksLikeTicker(ticker);
+    const candidateName =
+      rawName && rawName.toUpperCase() !== ticker && !looksLikeTicker(rawName) ? rawName : undefined;
+    if (isKnownTicker && candidateName) {
+      registerCanonicalStockName(ticker, candidateName);
+    }
+
+    const stockName = isKnownTicker
+      ? resolveCanonicalStockName(ticker, { candidateName })
+      : rawName || ticker;
+
+    const parsedAvgCost = Math.abs(parseNumericCell(row[colAvgCost]));
+    const parsedBasis = Math.abs(parseNumericCell(row[colCostBasis]));
+    const avgCost =
+      parsedAvgCost > 0 ? parsedAvgCost : parsedBasis > 0 && shares > 0 ? parsedBasis / shares : 0;
+    const costBasis = parsedBasis > 0 ? parsedBasis : shares * avgCost;
+
+    const currencyRaw = String(row[colCurrency] ?? '').trim().toUpperCase();
+    const currency = inferCurrencyFromTicker(ticker, currencyRaw || undefined);
+
+    const lastPrice = Math.abs(parseNumericCell(row[colLastPrice])) || undefined;
+    const marketValue = Math.abs(parseNumericCell(row[colMarketVal])) || undefined;
+    const totalReturnRaw = String(row[colTotalRet] ?? '').trim();
+    const totalReturn = totalReturnRaw ? parseNumericCell(totalReturnRaw) : undefined;
+    const retPctRaw = String(row[colRetPct] ?? '').trim();
+    const returnPercent = retPctRaw ? parseNumericCell(retPctRaw) : undefined;
+    const source = String(row[colSource] ?? '').trim() || undefined;
+
+    records.push({
+      rowIndex: i + 1,
+      stockName,
+      ticker,
+      shares,
+      avgCost,
+      currency,
+      costBasis,
+      lastPrice,
+      marketValue,
+      totalReturn,
+      returnPercent,
+      source,
+    });
+  }
+
+  return { records, tab };
+}
+
+function buildHoldingRowValues(h: Omit<SheetHoldingRecord, 'rowIndex'>): (string | number)[] {
+  const ticker = h.ticker.trim().toUpperCase();
+  const stockName = resolveCanonicalStockName(ticker, { candidateName: h.stockName }) || h.stockName || ticker;
+  const lastPrice =
+    typeof h.lastPrice === 'number' && Number.isFinite(h.lastPrice) && h.lastPrice > 0
+      ? Number(h.lastPrice.toFixed(2))
+      : '';
+  const marketValue =
+    typeof h.marketValue === 'number' && Number.isFinite(h.marketValue)
+      ? Number(h.marketValue.toFixed(2))
+      : '';
+  const totalReturn =
+    typeof h.totalReturn === 'number' && Number.isFinite(h.totalReturn)
+      ? Number(h.totalReturn.toFixed(2))
+      : '';
+  const returnPercent =
+    typeof h.returnPercent === 'number' && Number.isFinite(h.returnPercent)
+      ? Number(h.returnPercent.toFixed(2))
+      : '';
+
+  return [
+    stockName,
+    ticker,
+    Number(h.shares.toFixed(4)),
+    Number(h.avgCost.toFixed(4)),
+    (h.currency || inferCurrencyFromTicker(ticker)).toUpperCase(),
+    Number(h.costBasis.toFixed(2)),
+    lastPrice,
+    marketValue,
+    totalReturn,
+    returnPercent,
+    h.source || 'Trades Ledger',
+  ];
+}
+
+export async function writeHoldingsToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rows: Array<Omit<SheetHoldingRecord, 'rowIndex'>>
+): Promise<void> {
+  const lastCol = colIndexToLetter(HOLDINGS_HEADERS.length - 1);
+  const clearRange = `${escapeTabName(tabName)}!A2:${lastCol}2000`;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(clearRange)}:clear`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }
+  );
+
+  if (rows.length === 0) return;
+
+  const sorted = [...rows].sort((a, b) => (b.marketValue ?? b.costBasis) - (a.marketValue ?? a.costBasis));
+  const writeRange = `${escapeTabName(tabName)}!A2:${lastCol}${sorted.length + 1}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(writeRange)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range: writeRange,
+        majorDimension: 'ROWS',
+        values: sorted.map(buildHoldingRowValues),
+      }),
+    }
+  );
+}
+
 

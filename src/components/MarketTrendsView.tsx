@@ -20,6 +20,7 @@ import {
   MARKET_BENCHMARKS,
   getBenchmarkBySymbol,
 } from '../constants/benchmarks';
+import { resolveAliasTicker, resolveTickerFromName } from '../utils/stockNameResolver';
 
 const RANGES: { id: ChartRange; label: string }[] = [
   { id: '1mo', label: '1M' },
@@ -79,6 +80,14 @@ export function MarketTrendsView({
     [regionFilter]
   );
 
+  const canonicalActiveSymbol = useMemo(
+    () =>
+      resolveAliasTicker(activeSymbol) ||
+      resolveTickerFromName(activeSymbol, { quotes, existingTrades: trades }) ||
+      activeSymbol,
+    [activeSymbol, quotes, trades]
+  );
+
   // Fetch real historical OHLCV + SMA50 + SMA200 + RSI14 + MACD chart data
   useEffect(() => {
     let active = true;
@@ -86,11 +95,15 @@ export function MarketTrendsView({
       setLoading(true);
       setError(null);
       setChartData((prev) =>
-        prev && prev.symbol.toUpperCase() === activeSymbol.toUpperCase() ? prev : null
+        prev &&
+        (prev.symbol.toUpperCase() === activeSymbol.toUpperCase() ||
+          prev.symbol.toUpperCase() === canonicalActiveSymbol.toUpperCase())
+          ? prev
+          : null
       );
       try {
         const force = refreshTick > 0;
-        const data = await fetchMarketChart(activeSymbol, range, force);
+        const data = await fetchMarketChart(canonicalActiveSymbol, range, force);
         if (!active) return;
         setChartData(data);
         if (data.isFallback) {
@@ -110,16 +123,34 @@ export function MarketTrendsView({
     return () => {
       active = false;
     };
-  }, [activeSymbol, range, refreshTick, activeBenchmark?.label]);
+  }, [activeSymbol, canonicalActiveSymbol, range, refreshTick, activeBenchmark?.label]);
 
-  const activeQuote = quotes[activeSymbol];
+  const resolvedUpperSymbols = useMemo(() => {
+    const set = new Set<string>([
+      activeSymbol.trim().toUpperCase(),
+      canonicalActiveSymbol.trim().toUpperCase(),
+    ]);
+    if (chartData?.symbol && !chartData.isFallback) {
+      set.add(chartData.symbol.trim().toUpperCase());
+    }
+    return set;
+  }, [activeSymbol, canonicalActiveSymbol, chartData?.symbol, chartData?.isFallback]);
+
+  const resolvedPrimarySymbol =
+    chartData?.symbol && !chartData.isFallback ? chartData.symbol : canonicalActiveSymbol;
+
+  const activeQuote =
+    quotes[resolvedPrimarySymbol] ||
+    quotes[canonicalActiveSymbol.toUpperCase()] ||
+    quotes[activeSymbol];
+
   const activeHolding = useMemo(
-    () => holdings.find((h) => h.ticker.toUpperCase() === activeSymbol.toUpperCase()),
-    [holdings, activeSymbol]
+    () => holdings.find((h) => resolvedUpperSymbols.has(h.ticker.toUpperCase())),
+    [holdings, resolvedUpperSymbols]
   );
   const symbolTrades = useMemo(
-    () => trades.filter((t) => t.ticker.toUpperCase() === activeSymbol.toUpperCase()),
-    [trades, activeSymbol]
+    () => trades.filter((t) => resolvedUpperSymbols.has(t.ticker.toUpperCase())),
+    [trades, resolvedUpperSymbols]
   );
 
   // When opening an individual stock chart from Holdings/Watchlist, ensure the timeframe covers logged trade dates
@@ -138,10 +169,19 @@ export function MarketTrendsView({
     else if (ageDays <= 365)
       setRange((curr) => (curr === '1mo' || curr === '3mo' || curr === '6mo' ? '1y' : curr));
     else setRange('5y');
-  }, [activeSymbol, inspectToken]);
+  }, [activeSymbol, inspectToken, symbolTrades.length]);
 
   const isPositive = (chartData?.change ?? activeQuote?.change ?? 0) >= 0;
-  const displayLabel = activeBenchmark?.label || activeSymbol;
+  const displayLabel =
+    activeBenchmark?.label ||
+    activeHolding?.name ||
+    chartData?.name ||
+    activeQuote?.name ||
+    activeSymbol;
+  const lastBarIso =
+    chartData && chartData.points.length > 0
+      ? chartData.points[chartData.points.length - 1].isoDate
+      : null;
 
   return (
     <div className="space-y-6">
@@ -247,7 +287,7 @@ export function MarketTrendsView({
                 {displayLabel}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono">{activeSymbol}</span>
+              <span className="font-mono">{resolvedPrimarySymbol}</span>
               {activeBenchmark && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -258,6 +298,12 @@ export function MarketTrendsView({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>{chartData.exchange}</span>
+                </>
+              )}
+              {lastBarIso && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">Prev closes thru {lastBarIso}</span>
                 </>
               )}
             </div>
@@ -290,7 +336,7 @@ export function MarketTrendsView({
               <>
                 <button
                   type="button"
-                  onClick={() => onCreateAlertForTicker(activeSymbol)}
+                  onClick={() => onCreateAlertForTicker(resolvedPrimarySymbol)}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                 >
                   <BellPlus className="h-3.5 w-3.5" />
@@ -298,11 +344,11 @@ export function MarketTrendsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenNewTrade(activeSymbol)}
+                  onClick={() => onOpenNewTrade(resolvedPrimarySymbol)}
                   className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Trade {activeSymbol}
+                  Trade {resolvedPrimarySymbol}
                 </button>
               </>
             )}
