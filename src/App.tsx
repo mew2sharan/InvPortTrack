@@ -7,8 +7,6 @@ import {
   DollarSign,
   FilePlus2,
   FileSpreadsheet,
-  Landmark,
-  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -79,8 +77,7 @@ import { MarketTrendsView } from './components/MarketTrendsView';
 import { TransactionsView } from './components/TransactionsView';
 import { DividendHistoryView } from './components/DividendHistoryView';
 import { AlertsView } from './components/AlertsView';
-import { computeFundPortfolio } from './utils/fundMath';
-import { FundPortfolioView } from './components/FundPortfolioView';
+import { computeFundPortfolio, convertAmount } from './utils/fundMath';
 import { FundTradeModal } from './components/FundTradeModal';
 import { TradeModal } from './components/TradeModal';
 import { CreateSheetModal } from './components/CreateSheetModal';
@@ -96,8 +93,6 @@ const STORAGE_ALERT_PREFS_KEY = 'meridian_alert_prefs';
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'holdings', label: 'Holdings', icon: Briefcase },
-  { id: 'mutual_funds', label: 'Mutual Funds', icon: Landmark },
-  { id: 'etfs', label: 'ETFs', icon: Layers },
   { id: 'trends', label: 'Market Trends', icon: TrendingUp },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'dividends', label: 'Dividend History', icon: DollarSign },
@@ -449,6 +444,68 @@ export default function App() {
     () => computeFundPortfolio(etfs, quotes, { SEK: 1 }),
     [etfs, quotes]
   );
+
+  // Combined summary accounting for Stocks + Mutual Funds + ETFs so Overview reflects total wealth
+  const combinedSummary = useMemo(() => {
+    if (mutualFundHoldings.length === 0 && etfHoldings.length === 0 && mutualFunds.length === 0 && etfs.length === 0) {
+      return summary;
+    }
+    const currencies = new Set<string>();
+    if (holdings.length > 0 || trades.length > 0) currencies.add(summary.currency.toUpperCase());
+    if (mutualFundHoldings.length > 0 || mutualFunds.length > 0) currencies.add(mutualFundSummary.currency.toUpperCase());
+    if (etfHoldings.length > 0 || etfs.length > 0) currencies.add(etfSummary.currency.toUpperCase());
+
+    const base = currencies.size === 1 ? Array.from(currencies)[0] : 'SEK';
+    const fx = { SEK: 1 };
+
+    const totalValue =
+      convertAmount(summary.totalValue, summary.currency, base, fx) +
+      convertAmount(mutualFundSummary.totalValue, mutualFundSummary.currency, base, fx) +
+      convertAmount(etfSummary.totalValue, etfSummary.currency, base, fx);
+    const totalCostBasis =
+      convertAmount(summary.totalCostBasis, summary.currency, base, fx) +
+      convertAmount(mutualFundSummary.totalCostBasis, mutualFundSummary.currency, base, fx) +
+      convertAmount(etfSummary.totalCostBasis, etfSummary.currency, base, fx);
+    const unrealizedPnl = totalValue - totalCostBasis;
+    const unrealizedPnlPercent = totalCostBasis > 0 ? (unrealizedPnl / totalCostBasis) * 100 : 0;
+    const realizedPnl =
+      convertAmount(summary.realizedPnl, summary.currency, base, fx) +
+      convertAmount(mutualFundSummary.realizedPnl, mutualFundSummary.currency, base, fx) +
+      convertAmount(etfSummary.realizedPnl, etfSummary.currency, base, fx);
+    const totalFees =
+      convertAmount(summary.totalFees, summary.currency, base, fx) +
+      convertAmount(mutualFundSummary.totalFees, mutualFundSummary.currency, base, fx) +
+      convertAmount(etfSummary.totalFees, etfSummary.currency, base, fx);
+    const dayChange =
+      convertAmount(summary.dayChange, summary.currency, base, fx) +
+      convertAmount(mutualFundSummary.dayChange, mutualFundSummary.currency, base, fx) +
+      convertAmount(etfSummary.dayChange, etfSummary.currency, base, fx);
+    const prevValue = totalValue - dayChange;
+    const dayChangePercent = prevValue > 0 ? (dayChange / prevValue) * 100 : 0;
+    const totalDividends = convertAmount(summary.totalDividends, summary.currency, base, fx);
+    const totalReturnWithDividends = unrealizedPnl + totalDividends;
+
+    return {
+      ...summary,
+      currency: base,
+      isMultiCurrency: currencies.size > 1 || summary.isMultiCurrency || mutualFundSummary.isMultiCurrency || etfSummary.isMultiCurrency,
+      totalValue,
+      totalCostBasis,
+      unrealizedPnl,
+      unrealizedPnlPercent,
+      totalDividends,
+      dividendYieldPercent: totalValue > 0 ? (totalDividends / totalValue) * 100 : 0,
+      yieldOnCostPercent: totalCostBasis > 0 ? (totalDividends / totalCostBasis) * 100 : 0,
+      totalReturnWithDividends,
+      totalReturnWithDividendsPercent: totalCostBasis > 0 ? (totalReturnWithDividends / totalCostBasis) * 100 : 0,
+      realizedPnl,
+      totalFees,
+      dayChange,
+      dayChangePercent,
+      holdingsCount: summary.holdingsCount + mutualFundSummary.holdingsCount + etfSummary.holdingsCount,
+      tradesCount: summary.tradesCount + mutualFundSummary.tradesCount + etfSummary.tradesCount,
+    };
+  }, [summary, holdings.length, trades.length, mutualFunds.length, mutualFundHoldings.length, mutualFundSummary, etfs.length, etfHoldings.length, etfSummary]);
 
   // Gather all symbols to stream / load quotes for (all global indexes & gold + stocks + mutual funds + ETFs)
   const watchedSymbols = useMemo(() => {
@@ -1386,7 +1443,7 @@ export default function App() {
 
           {activeNav === 'overview' && (
             <OverviewSection
-              summary={summary}
+              summary={combinedSummary}
               holdings={holdings}
               trades={trades}
               quotes={quotes}
@@ -1406,7 +1463,21 @@ export default function App() {
           {activeNav === 'holdings' && (
             <HoldingsView
               holdings={holdings}
+              summary={summary}
+              mutualFunds={mutualFunds}
+              mutualFundHoldings={mutualFundHoldings}
+              mutualFundSummary={mutualFundSummary}
+              hasMutualFundsTab={Boolean(mutualFundsTab)}
+              mutualFundsTabName={mutualFundsTab?.title || null}
+              etfs={etfs}
+              etfHoldings={etfHoldings}
+              etfSummary={etfSummary}
+              hasEtfsTab={Boolean(etfsTab)}
+              etfsTabName={etfsTab?.title || null}
+              quotes={quotes}
+              connectedSheet={connectedSheet}
               loading={loadingSheet}
+              darkMode={darkMode}
               onInspectTicker={(sym) => {
                 setSelectedTrendSymbol(sym);
                 setInspectToken((n) => n + 1);
@@ -1417,44 +1488,10 @@ export default function App() {
                 setAlertPrefillTicker(sym);
                 setActiveNav('alerts');
               }}
-            />
-          )}
-
-          {activeNav === 'mutual_funds' && (
-            <FundPortfolioView
-              category="MUTUAL_FUND"
-              records={mutualFunds}
-              holdings={mutualFundHoldings}
-              summary={mutualFundSummary}
-              quotes={quotes}
-              loading={loadingSheet}
-              darkMode={darkMode}
-              connectedSheet={connectedSheet}
-              hasTab={Boolean(mutualFundsTab)}
-              tabName={mutualFundsTab?.title || null}
-              onEnsureTab={() => handleEnsureFundTab('MUTUAL_FUND')}
-              onOpenNewTrade={(sym) => handleOpenNewFundTrade('MUTUAL_FUND', sym)}
-              onEditRecord={handleOpenEditFundRecord}
-              onDeleteRecord={handleRequestDeleteFundRecord}
-            />
-          )}
-
-          {activeNav === 'etfs' && (
-            <FundPortfolioView
-              category="ETF"
-              records={etfs}
-              holdings={etfHoldings}
-              summary={etfSummary}
-              quotes={quotes}
-              loading={loadingSheet}
-              darkMode={darkMode}
-              connectedSheet={connectedSheet}
-              hasTab={Boolean(etfsTab)}
-              tabName={etfsTab?.title || null}
-              onEnsureTab={() => handleEnsureFundTab('ETF')}
-              onOpenNewTrade={(sym) => handleOpenNewFundTrade('ETF', sym)}
-              onEditRecord={handleOpenEditFundRecord}
-              onDeleteRecord={handleRequestDeleteFundRecord}
+              onEnsureFundTab={handleEnsureFundTab}
+              onOpenNewFundTrade={handleOpenNewFundTrade}
+              onEditFundRecord={handleOpenEditFundRecord}
+              onDeleteFundRecord={handleRequestDeleteFundRecord}
             />
           )}
 

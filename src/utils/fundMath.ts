@@ -23,7 +23,7 @@ const FALLBACK_RATES_TO_SEK: Record<string, number> = {
   AUD: 6.9,
 };
 
-function convertAmount(
+export function convertAmount(
   amount: number,
   fromCurrency: string,
   toCurrency: string,

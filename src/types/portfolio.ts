@@ -302,8 +302,6 @@ export interface FundPortfolioSummary {
 export type NavSection =
   | 'overview'
   | 'holdings'
-  | 'mutual_funds'
-  | 'etfs'
   | 'trends'
   | 'transactions'
   | 'dividends'
