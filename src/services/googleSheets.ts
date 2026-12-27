@@ -76,6 +76,8 @@ export const WATCHLIST_HEADERS = [
   'Currency',
   'AddedAt',
   'Notes',
+  'AvgPE',
+  'UserTargetPrice',
 ];
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
@@ -1516,9 +1518,10 @@ export async function ensureWatchlistTab(
 
   const existing = freshTabs.find((t) => /watch\s*list/i.test(t.title));
   if (existing) {
-    // Make sure header row is populated if user created an empty 'Watchlist' tab
+    // Make sure header row is populated or upgraded with AvgPE & UserTargetPrice columns
     try {
-      const checkRange = `${escapeTabName(existing.title)}!A1:G1`;
+      const lastCol = colIndexToLetter(WATCHLIST_HEADERS.length - 1);
+      const checkRange = `${escapeTabName(existing.title)}!A1:${lastCol}1`;
       const check = await googleFetch<{ values?: string[][] }>(
         `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(checkRange)}`,
         accessToken
@@ -1526,6 +1529,36 @@ export async function ensureWatchlistTab(
       const firstRow = check.values?.[0] || [];
       if (firstRow.every((c) => !String(c ?? '').trim())) {
         await initializeWatchlistHeaders(accessToken, spreadsheetId, existing.title);
+      } else {
+        const lower = firstRow.map((c) => String(c ?? '').trim().toLowerCase());
+        const nextHeaders = [...firstRow];
+        let changed = false;
+        if (!lower.some((h) => h.includes('avg') || h.includes('median') || h.includes('custompe'))) {
+          while (nextHeaders.length < 7) nextHeaders.push('');
+          nextHeaders[7] = 'AvgPE';
+          changed = true;
+        }
+        if (!lower.some((h) => h.includes('target'))) {
+          while (nextHeaders.length < 8) nextHeaders.push('');
+          nextHeaders[8] = 'UserTargetPrice';
+          changed = true;
+        }
+        if (changed) {
+          const endCol = colIndexToLetter(nextHeaders.length - 1);
+          const putRange = `${escapeTabName(existing.title)}!A1:${endCol}1`;
+          await googleFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(putRange)}?valueInputOption=USER_ENTERED`,
+            accessToken,
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                range: putRange,
+                majorDimension: 'ROWS',
+                values: [nextHeaders],
+              }),
+            }
+          );
+        }
       }
     } catch (err: any) {
       if (err?.name === 'AuthExpiredError') throw err;
@@ -1645,7 +1678,21 @@ export async function readWatchlistFromSheet(
   const colExchange = hasHeader ? findCol(['exchange', 'market'], 3) : 3;
   const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
   const colAddedAt = hasHeader ? findCol(['added', 'date'], 5) : 5;
-  const colNotes = hasHeader ? findCol(['note', 'memo', 'comment'], 6) : 6;
+  const colNotes = hasHeader ? findCol(['note', 'memo', 'comment', 'remark'], 6) : 6;
+  const colCustomPe = hasHeader
+    ? findCol(['avgpe', 'avg pe', 'median pe', 'custompe', 'custom pe'], 7)
+    : 7;
+  const colUserTarget = hasHeader
+    ? findCol(['usertargetprice', 'user target', 'target price', 'my target'], 8)
+    : 8;
+
+  const parseOptionalFloat = (rawVal: unknown): number | null => {
+    const raw = String(rawVal ?? '').trim();
+    if (!raw) return null;
+    const cleaned = raw.replace(/[,$\s]/g, '').trim();
+    const num = Number.parseFloat(cleaned);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  };
 
   const items: WatchlistItem[] = [];
   for (let i = startIdx; i < rows.length; i++) {
@@ -1678,6 +1725,8 @@ export async function readWatchlistFromSheet(
     const parsedTime = addedRaw ? Date.parse(addedRaw) : NaN;
     const addedAt = Number.isFinite(parsedTime) ? parsedTime : Date.now();
     const notes = String(row[colNotes] ?? '').trim() || undefined;
+    const customPe = parseOptionalFloat(row[colCustomPe]);
+    const userTargetPrice = parseOptionalFloat(row[colUserTarget]);
 
     items.push({
       id: `${ticker}-row-${i + 1}`,
@@ -1689,6 +1738,8 @@ export async function readWatchlistFromSheet(
       currency,
       addedAt,
       notes,
+      customPe,
+      userTargetPrice,
     });
   }
 
@@ -1709,6 +1760,14 @@ function buildWatchlistRowValues(item: Omit<WatchlistItem, 'id' | 'rowIndex'>): 
     item.currency ? item.currency.toUpperCase() : '',
     new Date(item.addedAt || Date.now()).toISOString().slice(0, 10),
     (item.notes || '').trim(),
+    typeof item.customPe === 'number' && Number.isFinite(item.customPe) && item.customPe >= 0
+      ? Number(item.customPe.toFixed(2))
+      : '',
+    typeof item.userTargetPrice === 'number' &&
+    Number.isFinite(item.userTargetPrice) &&
+    item.userTargetPrice >= 0
+      ? Number(item.userTargetPrice.toFixed(2))
+      : '',
   ];
 }
 

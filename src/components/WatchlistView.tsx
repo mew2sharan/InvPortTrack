@@ -48,21 +48,28 @@ interface WatchlistViewProps {
   onEnsureWatchlistTab?: () => void;
   onAddItem: (item: Omit<WatchlistItem, 'id' | 'addedAt'>) => void;
   onRemoveItem: (id: string) => void;
-  onUpdateItemNotes?: (id: string, notes: string) => Promise<void> | void;
+  onUpdateItemFields?: (
+    id: string,
+    patch: Partial<Pick<WatchlistItem, 'notes' | 'customPe' | 'userTargetPrice'>>
+  ) => Promise<void> | void;
   onInspectTicker: (symbol: string) => void;
   onTradeTicker: (symbol: string, assetType: WatchlistAssetType) => void;
   onCreateAlertForTicker: (symbol: string) => void;
 }
 
+type EditableWatchlistField = 'customPe' | 'userTargetPrice' | 'notes';
+
 type SortKey =
   | 'name'
   | 'price'
+  | 'analystTargetPrice'
+  | 'userTargetPrice'
   | 'changePercent'
   | 'sma50'
   | 'sma200'
   | 'rsi14'
   | 'pe'
-  | 'medianPe'
+  | 'customPe'
   | 'netDebt'
   | 'debtToEbitda';
 
@@ -150,7 +157,7 @@ export function WatchlistView({
   onEnsureWatchlistTab,
   onAddItem,
   onRemoveItem,
-  onUpdateItemNotes,
+  onUpdateItemFields,
   onInspectTicker,
   onTradeTicker,
   onCreateAlertForTicker,
@@ -176,12 +183,18 @@ export function WatchlistView({
   const [chartData, setChartData] = useState<MarketChartData | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
 
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
-  const [noteDraft, setNoteDraft] = useState('');
-  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
-  const [expandedDrafts, setExpandedDrafts] = useState<Record<string, string>>({});
+  const [editingCell, setEditingCell] = useState<{
+    id: string;
+    field: EditableWatchlistField;
+  } | null>(null);
+  const [cellDraft, setCellDraft] = useState('');
+  const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+  const [expandedDrafts, setExpandedDrafts] = useState<
+    Record<string, { customPe?: string; userTargetPrice?: string; notes?: string }>
+  >({});
 
   const reqIdRef = useRef(0);
+  const prevSymbolsRef = useRef<Set<string>>(new Set());
   const symbolsKey = useMemo(
     () =>
       Array.from(new Set(items.map((i) => i.ticker.trim().toUpperCase())))
@@ -217,12 +230,18 @@ export function WatchlistView({
     [symbolsKey]
   );
 
-  // Initial fetch & whenever watchlist items change
+  // Fetch on mount & force fresh fetch whenever a new item is added so analyst target prices are immediately current
   useEffect(() => {
-    void refreshMetrics(false);
-  }, [refreshMetrics]);
+    const current = new Set(symbolsKey ? symbolsKey.split(',').filter(Boolean) : []);
+    let hasNewSymbol = false;
+    current.forEach((s) => {
+      if (!prevSymbolsRef.current.has(s)) hasNewSymbol = true;
+    });
+    prevSymbolsRef.current = current;
+    void refreshMetrics(hasNewSymbol);
+  }, [symbolsKey, refreshMetrics]);
 
-  // Auto-refresh live metrics every 60s while viewing Watchlist
+  // Auto-refresh live metrics & analyst target prices every 60s while viewing Watchlist
   useEffect(() => {
     if (!symbolsKey) return;
     const id = window.setInterval(() => {
@@ -350,34 +369,80 @@ export function WatchlistView({
     });
   };
 
-  const handleStartInlineNoteEdit = (item: WatchlistItem) => {
-    setEditingNoteId(item.id);
-    setNoteDraft(item.notes || '');
+  const startInlineEdit = (item: WatchlistItem, field: EditableWatchlistField) => {
+    setEditingCell({ id: item.id, field });
+    if (field === 'notes') {
+      setCellDraft(item.notes || '');
+    } else if (field === 'customPe') {
+      setCellDraft(
+        typeof item.customPe === 'number' && Number.isFinite(item.customPe)
+          ? String(item.customPe)
+          : ''
+      );
+    } else {
+      setCellDraft(
+        typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice)
+          ? String(item.userTargetPrice)
+          : ''
+      );
+    }
   };
 
-  const handleCancelInlineNoteEdit = () => {
-    setEditingNoteId(null);
-    setNoteDraft('');
+  const cancelInlineEdit = () => {
+    setEditingCell(null);
+    setCellDraft('');
   };
 
-  const handleSaveNote = async (itemId: string, value: string, closeInline = false) => {
-    if (!onUpdateItemNotes) return;
-    setSavingNoteId(itemId);
+  const parseNumericInput = (raw: string): number | null => {
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return null;
+    const val = Number.parseFloat(trimmed);
+    return Number.isFinite(val) && val >= 0 ? Number(val.toFixed(2)) : null;
+  };
+
+  const saveInlineField = async (itemId: string, field: EditableWatchlistField, rawValue: string) => {
+    if (!onUpdateItemFields) return;
+    const key = `${itemId}:${field}`;
+    setSavingCellKey(key);
     try {
-      await onUpdateItemNotes(itemId, value);
-      if (closeInline) {
-        setEditingNoteId(null);
-        setNoteDraft('');
-      }
+      const patch =
+        field === 'notes'
+          ? { notes: rawValue }
+          : field === 'customPe'
+            ? { customPe: parseNumericInput(rawValue) }
+            : { userTargetPrice: parseNumericInput(rawValue) };
+      await onUpdateItemFields(itemId, patch);
+      setEditingCell(null);
+      setCellDraft('');
+    } catch {
+      // Keep draft open if save fails
+    } finally {
+      setSavingCellKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const saveExpandedFields = async (item: WatchlistItem) => {
+    if (!onUpdateItemFields) return;
+    const draft = expandedDrafts[item.id];
+    if (!draft) return;
+    const key = `${item.id}:expanded`;
+    setSavingCellKey(key);
+    try {
+      const patch: Partial<Pick<WatchlistItem, 'notes' | 'customPe' | 'userTargetPrice'>> = {};
+      if (draft.customPe !== undefined) patch.customPe = parseNumericInput(draft.customPe);
+      if (draft.userTargetPrice !== undefined)
+        patch.userTargetPrice = parseNumericInput(draft.userTargetPrice);
+      if (draft.notes !== undefined) patch.notes = draft.notes;
+      await onUpdateItemFields(item.id, patch);
       setExpandedDrafts((prev) => {
         const next = { ...prev };
-        delete next[itemId];
+        delete next[item.id];
         return next;
       });
     } catch {
-      // Keep editor open with draft intact if save fails
+      // Keep draft intact if save fails
     } finally {
-      setSavingNoteId((curr) => (curr === itemId ? null : curr));
+      setSavingCellKey((curr) => (curr === key ? null : curr));
     }
   };
 
@@ -424,15 +489,21 @@ export function WatchlistView({
         return a.displayName.localeCompare(b.displayName) * mul;
       }
       const getVal = (row: typeof a): number | null => {
+        if (sortKey === 'customPe') {
+          return row.item.customPe ?? row.m?.medianPe ?? row.m?.avgPe ?? null;
+        }
+        if (sortKey === 'userTargetPrice') {
+          return row.item.userTargetPrice ?? null;
+        }
         const m = row.m;
         if (!m) return null;
         if (sortKey === 'price') return m.price;
+        if (sortKey === 'analystTargetPrice') return m.analystTargetPrice;
         if (sortKey === 'changePercent') return m.changePercent;
         if (sortKey === 'sma50') return m.sma50;
         if (sortKey === 'sma200') return m.sma200;
         if (sortKey === 'rsi14') return m.rsi14;
         if (sortKey === 'pe') return m.pe;
-        if (sortKey === 'medianPe') return m.medianPe ?? m.avgPe;
         if (sortKey === 'netDebt') return m.netDebt;
         if (sortKey === 'debtToEbitda') return m.debtToEbitda;
         return null;
@@ -753,9 +824,19 @@ export function WatchlistView({
                       Instrument {renderSortIcon('name')}
                     </button>
                   </th>
-                  <th className="px-3 py-3 text-right font-medium">
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
                     <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
                       Live Price {renderSortIcon('price')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                    <button type="button" onClick={() => handleSort('analystTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                      Analyst Target {renderSortIcon('analystTargetPrice')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                    <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                      User Target {renderSortIcon('userTargetPrice')}
                     </button>
                   </th>
                   <th className="px-3 py-3 text-right font-medium">
@@ -779,16 +860,16 @@ export function WatchlistView({
                     </button>
                   </th>
                   <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('medianPe')} className="hover:text-slate-900 dark:hover:text-white">
-                      Med / Avg P/E {renderSortIcon('medianPe')}
+                    <button type="button" onClick={() => handleSort('customPe')} className="hover:text-slate-900 dark:hover:text-white">
+                      Avg / Med P/E {renderSortIcon('customPe')}
                     </button>
                   </th>
-                  <th className="px-3 py-3 text-right font-medium">
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
                     <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
                       Net Debt {renderSortIcon('netDebt')}
                     </button>
                   </th>
-                  <th className="px-3 py-3 text-right font-medium">
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
                     <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
                       Debt/EBITDA {renderSortIcon('debtToEbitda')}
                     </button>
@@ -811,21 +892,63 @@ export function WatchlistView({
                     m && (m.trailingPE !== null || m.forwardPE !== null)
                       ? `Trailing P/E: ${m.trailingPE ?? 'N/A'} · Forward P/E: ${m.forwardPE ?? 'N/A'}`
                       : 'P/E ratio unavailable';
-                  const histPeRef = m?.medianPe ?? m?.avgPe ?? null;
-                  const histPeTitle =
+                  const hasCustomPe = typeof item.customPe === 'number' && Number.isFinite(item.customPe);
+                  const customPeVal = hasCustomPe ? item.customPe! : null;
+                  const histPeHint = m?.medianPe ?? m?.avgPe ?? null;
+                  const customPeTitle = [
+                    hasCustomPe ? `Your Avg/Med P/E: ${customPeVal!.toFixed(2)}` : 'Click to set your own Avg / Med P/E',
                     m && (m.medianPe !== null || m.avgPe !== null)
+                      ? `Market ref — Median: ${m.medianPe !== null ? m.medianPe.toFixed(1) : 'N/A'} · Avg: ${m.avgPe !== null ? m.avgPe.toFixed(1) : 'N/A'}`
+                      : '',
+                    m?.peHistory && m.peHistory.length > 0
+                      ? `Annual P/E: ${m.peHistory.map((h) => `${h.year}: ${h.pe.toFixed(1)}`).join(' · ')}`
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+
+                  const analystTarget = m?.analystTargetPrice ?? null;
+                  const analystDiffPct =
+                    analystTarget !== null && m && m.price > 0
+                      ? ((analystTarget - m.price) / m.price) * 100
+                      : null;
+                  const analystTitle =
+                    analystTarget !== null
                       ? [
-                          `Median P/E: ${m.medianPe !== null ? m.medianPe.toFixed(2) : 'N/A'}`,
-                          `Avg P/E: ${m.avgPe !== null ? m.avgPe.toFixed(2) : 'N/A'}`,
-                          m.peHistory && m.peHistory.length > 0
-                            ? `Annual: ${m.peHistory.map((h) => `${h.year}: ${h.pe.toFixed(1)}`).join(' · ')}`
+                          `Mean Target: ${formatCurrency(analystTarget, currency)}`,
+                          m?.analystTargetMedian !== null && m?.analystTargetMedian !== undefined
+                            ? `Median Target: ${formatCurrency(m.analystTargetMedian, currency)}`
                             : '',
+                          m?.analystTargetLow !== null &&
+                          m?.analystTargetHigh !== null &&
+                          m?.analystTargetLow !== undefined &&
+                          m?.analystTargetHigh !== undefined
+                            ? `Range: ${formatCurrency(m.analystTargetLow, currency)} – ${formatCurrency(m.analystTargetHigh, currency)}`
+                            : '',
+                          m?.analystCount ? `Analysts: ${m.analystCount}` : '',
+                          m?.recommendationKey ? `Consensus: ${m.recommendationKey.toUpperCase()}` : '',
                         ]
                           .filter(Boolean)
                           .join('\n')
-                      : 'Historical multi-year P/E unavailable (typical for ETFs, mutual funds, or incomplete annual earnings)';
-                  const isEditingNote = editingNoteId === item.id;
-                  const isSavingNote = savingNoteId === item.id;
+                      : 'Analyst target price unavailable for this instrument';
+
+                  const hasUserTarget =
+                    typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice);
+                  const userTargetVal = hasUserTarget ? item.userTargetPrice! : null;
+                  const userTargetDiffPct =
+                    userTargetVal !== null && m && m.price > 0
+                      ? ((userTargetVal - m.price) / m.price) * 100
+                      : null;
+
+                  const isEditingCustomPe = editingCell?.id === item.id && editingCell.field === 'customPe';
+                  const isEditingUserTarget =
+                    editingCell?.id === item.id && editingCell.field === 'userTargetPrice';
+                  const isEditingNote = editingCell?.id === item.id && editingCell.field === 'notes';
+                  const isSavingCustomPe = savingCellKey === `${item.id}:customPe`;
+                  const isSavingUserTarget = savingCellKey === `${item.id}:userTargetPrice`;
+                  const isSavingNote = savingCellKey === `${item.id}:notes`;
+                  const isSavingExpanded = savingCellKey === `${item.id}:expanded`;
+
                   const netDebtTitle =
                     m && m.totalDebt !== null && m.totalCash !== null
                       ? `Total Debt: ${formatCompactMoney(m.totalDebt, finCurrency)} · Cash: ${formatCompactMoney(m.totalCash, finCurrency)} · Net Debt: ${formatCompactMoney(m.netDebt, finCurrency)}`
@@ -834,6 +957,27 @@ export function WatchlistView({
                     m && m.debtToEbitda !== null
                       ? `Total Debt / EBITDA: ${m.debtToEbitda.toFixed(2)}x · Net Debt / EBITDA: ${m.netDebtToEbitda !== null ? `${m.netDebtToEbitda.toFixed(2)}x` : 'N/A'} · EBITDA: ${formatCompactMoney(m.ebitda, finCurrency)}`
                       : 'Debt/EBITDA unavailable (typical for ETFs, mutual funds, or negative EBITDA)';
+
+                  const expDraft = expandedDrafts[item.id];
+                  const expPeStr =
+                    expDraft?.customPe !== undefined
+                      ? expDraft.customPe
+                      : hasCustomPe
+                        ? String(customPeVal)
+                        : '';
+                  const expTargetStr =
+                    expDraft?.userTargetPrice !== undefined
+                      ? expDraft.userTargetPrice
+                      : hasUserTarget
+                        ? String(userTargetVal)
+                        : '';
+                  const expNotesStr = expDraft?.notes !== undefined ? expDraft.notes : item.notes || '';
+                  const hasExpChanges = Boolean(
+                    expDraft &&
+                      (expPeStr !== (hasCustomPe ? String(customPeVal) : '') ||
+                        expTargetStr !== (hasUserTarget ? String(userTargetVal) : '') ||
+                        expNotesStr !== (item.notes || ''))
+                  );
 
                   return (
                     <Fragment key={item.id}>
@@ -856,7 +1000,7 @@ export function WatchlistView({
                               )}
                             </span>
                             <div className="min-w-0">
-                              <div className="max-w-[210px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                              <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
                                 {displayName}
                               </div>
                               <div className="font-mono text-[10px] text-slate-400">
@@ -886,6 +1030,111 @@ export function WatchlistView({
                             </>
                           ) : (
                             <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums" title={analystTitle}>
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : analystTarget !== null ? (
+                            <>
+                              <div className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(analystTarget, currency)}
+                              </div>
+                              {analystDiffPct !== null && (
+                                <div
+                                  className={`text-[10px] ${
+                                    analystDiffPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {formatPercent(analystDiffPct)}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
+                          {isEditingUserTarget ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                autoFocus
+                                value={cellDraft}
+                                disabled={isSavingUserTarget}
+                                onChange={(e) => setCellDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void saveInlineField(item.id, 'userTargetPrice', cellDraft);
+                                  } else if (e.key === 'Escape') {
+                                    cancelInlineEdit();
+                                  }
+                                }}
+                                placeholder="Target"
+                                className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingUserTarget}
+                                onClick={() => void saveInlineField(item.id, 'userTargetPrice', cellDraft)}
+                                aria-label="Save user target price"
+                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingUserTarget}
+                                onClick={cancelInlineEdit}
+                                aria-label="Cancel edit"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(item, 'userTargetPrice')}
+                              title={
+                                hasUserTarget
+                                  ? `Your Target: ${formatCurrency(userTargetVal!, currency)} (click to edit)`
+                                  : 'Click to set your own target price'
+                              }
+                              className="group/cell ml-auto block text-right"
+                            >
+                              {hasUserTarget ? (
+                                <>
+                                  <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
+                                    <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                    <span>{formatCurrency(userTargetVal!, currency)}</span>
+                                  </div>
+                                  {userTargetDiffPct !== null && (
+                                    <div
+                                      className={`text-[10px] ${
+                                        userTargetDiffPct >= 0
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : 'text-rose-600 dark:text-rose-400'
+                                      }`}
+                                    >
+                                      {formatPercent(userTargetDiffPct)}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                  Set target
+                                  <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                </span>
+                              )}
+                            </button>
                           )}
                         </td>
 
@@ -974,31 +1223,93 @@ export function WatchlistView({
 
                         <td
                           className="px-3 py-3 text-right font-mono tabular-nums"
-                          title={histPeTitle}
+                          title={customPeTitle}
                         >
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : histPeRef !== null ? (
-                            <>
-                              <div
-                                className={`text-xs ${
-                                  m?.pe !== null && m?.pe !== undefined && m.pe > 0 && m.pe < histPeRef * 0.9
-                                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
-                                    : m?.pe !== null && m?.pe !== undefined && m.pe > histPeRef * 1.15
-                                      ? 'font-medium text-amber-600 dark:text-amber-400'
-                                      : 'text-slate-700 dark:text-slate-300'
-                                }`}
+                          {isEditingCustomPe ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0"
+                                autoFocus
+                                value={cellDraft}
+                                disabled={isSavingCustomPe}
+                                onChange={(e) => setCellDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void saveInlineField(item.id, 'customPe', cellDraft);
+                                  } else if (e.key === 'Escape') {
+                                    cancelInlineEdit();
+                                  }
+                                }}
+                                placeholder="P/E"
+                                className="w-16 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingCustomPe}
+                                onClick={() => void saveInlineField(item.id, 'customPe', cellDraft)}
+                                aria-label="Save Avg/Med P/E"
+                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
                               >
-                                {histPeRef.toFixed(1)}
-                              </div>
-                              {m?.medianPe !== null && m?.medianPe !== undefined && m?.avgPe !== null && m?.avgPe !== undefined && (
-                                <div className="text-[10px] text-slate-400">
-                                  Avg {m.avgPe.toFixed(1)}
-                                </div>
-                              )}
-                            </>
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingCustomPe}
+                                onClick={cancelInlineEdit}
+                                aria-label="Cancel edit"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(item, 'customPe')}
+                              className="group/cell ml-auto block text-right"
+                            >
+                              {hasCustomPe ? (
+                                <>
+                                  <div
+                                    className={`inline-flex items-center gap-1 text-xs font-medium ${
+                                      m?.pe !== null &&
+                                      m?.pe !== undefined &&
+                                      m.pe > 0 &&
+                                      m.pe < customPeVal! * 0.9
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : m?.pe !== null &&
+                                            m?.pe !== undefined &&
+                                            m.pe > customPeVal! * 1.15
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-slate-900 dark:text-white'
+                                    }`}
+                                  >
+                                    <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                    <span>{customPeVal!.toFixed(1)}</span>
+                                  </div>
+                                  {histPeHint !== null && (
+                                    <div className="text-[10px] text-slate-400">
+                                      Mkt {histPeHint.toFixed(1)}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <div className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                    <span>Set P/E</span>
+                                    <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                  </div>
+                                  {histPeHint !== null && (
+                                    <div className="text-[10px] text-slate-400">
+                                      Auto {histPeHint.toFixed(1)}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </button>
                           )}
                         </td>
 
@@ -1052,15 +1363,15 @@ export function WatchlistView({
                               <input
                                 type="text"
                                 autoFocus
-                                value={noteDraft}
+                                value={cellDraft}
                                 disabled={isSavingNote}
-                                onChange={(e) => setNoteDraft(e.target.value)}
+                                onChange={(e) => setCellDraft(e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {
                                     e.preventDefault();
-                                    void handleSaveNote(item.id, noteDraft, true);
+                                    void saveInlineField(item.id, 'notes', cellDraft);
                                   } else if (e.key === 'Escape') {
-                                    handleCancelInlineNoteEdit();
+                                    cancelInlineEdit();
                                   }
                                 }}
                                 placeholder="Add remark..."
@@ -1069,7 +1380,7 @@ export function WatchlistView({
                               <button
                                 type="button"
                                 disabled={isSavingNote}
-                                onClick={() => void handleSaveNote(item.id, noteDraft, true)}
+                                onClick={() => void saveInlineField(item.id, 'notes', cellDraft)}
                                 aria-label="Save remark"
                                 title="Save remark"
                                 className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
@@ -1079,7 +1390,7 @@ export function WatchlistView({
                               <button
                                 type="button"
                                 disabled={isSavingNote}
-                                onClick={handleCancelInlineNoteEdit}
+                                onClick={cancelInlineEdit}
                                 aria-label="Cancel remark edit"
                                 title="Cancel"
                                 className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -1090,7 +1401,7 @@ export function WatchlistView({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => handleStartInlineNoteEdit(item)}
+                              onClick={() => startInlineEdit(item, 'notes')}
                               title={item.notes || 'Click to add a remark'}
                               className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
                             >
@@ -1152,7 +1463,7 @@ export function WatchlistView({
                       {isExpanded && (
                         <tr>
                           <td
-                            colSpan={11}
+                            colSpan={13}
                             className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
                           >
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1160,9 +1471,20 @@ export function WatchlistView({
                                 <span className="font-semibold text-slate-900 dark:text-white">
                                   {displayName} ({sym})
                                 </span>
+                                {analystTarget !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    Analyst Target: {formatCurrency(analystTarget, currency)}
+                                    {m?.analystCount ? ` (${m.analystCount} analysts` : ''}
+                                    {m?.recommendationKey
+                                      ? `${m?.analystCount ? ' · ' : ' ('}${m.recommendationKey.toUpperCase()})`
+                                      : m?.analystCount
+                                        ? ')'
+                                        : ''}
+                                  </span>
+                                )}
                                 {m && m.medianPe !== null && (
                                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Med P/E: {m.medianPe.toFixed(2)}
+                                    Mkt Med P/E: {m.medianPe.toFixed(2)}
                                     {m.avgPe !== null ? ` · Avg: ${m.avgPe.toFixed(2)}` : ''}
                                   </span>
                                 )}
@@ -1208,7 +1530,7 @@ export function WatchlistView({
                             {m?.peHistory && m.peHistory.length > 0 && (
                               <div className="mb-3 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                 <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
-                                  Annual P/E history:
+                                  Annual P/E reference:
                                 </span>
                                 {m.peHistory.map((h) => (
                                   <span key={h.year}>
@@ -1236,60 +1558,90 @@ export function WatchlistView({
                               </div>
                             )}
 
-                            <div className="mt-4 flex flex-col gap-2 border-t border-slate-200 pt-3 sm:flex-row sm:items-center dark:border-slate-800">
-                              <label
-                                htmlFor={`watchlist-note-${item.id}`}
-                                className="shrink-0 text-xs font-medium text-slate-600 dark:text-slate-300"
-                              >
-                                Remarks
-                              </label>
-                              <input
-                                id={`watchlist-note-${item.id}`}
-                                type="text"
-                                value={
-                                  expandedDrafts[item.id] !== undefined
-                                    ? expandedDrafts[item.id]
-                                    : item.notes || ''
-                                }
-                                onChange={(e) =>
-                                  setExpandedDrafts((prev) => ({
-                                    ...prev,
-                                    [item.id]: e.target.value,
-                                  }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    const val =
-                                      expandedDrafts[item.id] !== undefined
-                                        ? expandedDrafts[item.id]
-                                        : item.notes || '';
-                                    void handleSaveNote(item.id, val, false);
+                            <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-12 sm:items-end dark:border-slate-800">
+                              <div className="sm:col-span-2">
+                                <label
+                                  htmlFor={`watchlist-pe-${item.id}`}
+                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                                >
+                                  Avg / Med P/E
+                                </label>
+                                <input
+                                  id={`watchlist-pe-${item.id}`}
+                                  type="number"
+                                  step="0.1"
+                                  min="0"
+                                  value={expPeStr}
+                                  onChange={(e) =>
+                                    setExpandedDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: { ...prev[item.id], customPe: e.target.value },
+                                    }))
                                   }
-                                }}
-                                placeholder="Add thesis, target buy price, valuation notes..."
-                                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                              />
-                              <button
-                                type="button"
-                                disabled={
-                                  savingNoteId === item.id ||
-                                  (expandedDrafts[item.id] === undefined && !isSavingNote) ||
-                                  expandedDrafts[item.id] === (item.notes || '')
-                                }
-                                onClick={() =>
-                                  void handleSaveNote(
-                                    item.id,
-                                    expandedDrafts[item.id] !== undefined
-                                      ? expandedDrafts[item.id]
-                                      : item.notes || '',
-                                    false
-                                  )
-                                }
-                                className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-                              >
-                                {savingNoteId === item.id ? 'Saving...' : 'Save Remark'}
-                              </button>
+                                  placeholder="e.g. 22.5"
+                                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                              <div className="sm:col-span-3">
+                                <label
+                                  htmlFor={`watchlist-target-${item.id}`}
+                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                                >
+                                  User Target ({currency})
+                                </label>
+                                <input
+                                  id={`watchlist-target-${item.id}`}
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={expTargetStr}
+                                  onChange={(e) =>
+                                    setExpandedDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: { ...prev[item.id], userTargetPrice: e.target.value },
+                                    }))
+                                  }
+                                  placeholder={`Target in ${currency}`}
+                                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                              <div className="sm:col-span-5">
+                                <label
+                                  htmlFor={`watchlist-note-${item.id}`}
+                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                                >
+                                  Remarks
+                                </label>
+                                <input
+                                  id={`watchlist-note-${item.id}`}
+                                  type="text"
+                                  value={expNotesStr}
+                                  onChange={(e) =>
+                                    setExpandedDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: { ...prev[item.id], notes: e.target.value },
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && hasExpChanges) {
+                                      e.preventDefault();
+                                      void saveExpandedFields(item);
+                                    }
+                                  }}
+                                  placeholder="Add thesis, entry plan, valuation notes..."
+                                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                              <div className="sm:col-span-2 flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={isSavingExpanded || !hasExpChanges}
+                                  onClick={() => void saveExpandedFields(item)}
+                                  className="w-full rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  {isSavingExpanded ? 'Saving...' : 'Save'}
+                                </button>
+                              </div>
                             </div>
                           </td>
                         </tr>

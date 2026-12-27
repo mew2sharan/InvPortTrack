@@ -601,6 +601,13 @@ interface YahooFundamentals {
   financialCurrency: string | null;
   sharesOutstanding: number | null;
   annualNetIncome: Array<{ endDate: string; netIncome: number }>;
+  finCurrentPrice: number | null;
+  analystTargetPrice: number | null;
+  analystTargetLow: number | null;
+  analystTargetHigh: number | null;
+  analystTargetMedian: number | null;
+  analystCount: number | null;
+  recommendationKey: string | null;
 }
 
 const fundamentalsCache = new Map<string, { data: YahooFundamentals; expiresAt: number }>();
@@ -619,6 +626,13 @@ const EMPTY_FUNDAMENTALS: YahooFundamentals = {
   financialCurrency: null,
   sharesOutstanding: null,
   annualNetIncome: [],
+  finCurrentPrice: null,
+  analystTargetPrice: null,
+  analystTargetLow: null,
+  analystTargetHigh: null,
+  analystTargetMedian: null,
+  analystCount: null,
+  recommendationKey: null,
 };
 
 function toFiniteNumber(raw: unknown): number | null {
@@ -707,6 +721,20 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
           ? Number((netDebt / ebitda).toFixed(2))
           : null;
 
+      const finCurrentPrice = toFiniteNumber(fin.currentPrice);
+      const analystTargetPrice = toFiniteNumber(fin.targetMeanPrice);
+      const analystTargetLow = toFiniteNumber(fin.targetLowPrice);
+      const analystTargetHigh = toFiniteNumber(fin.targetHighPrice);
+      const analystTargetMedian = toFiniteNumber(fin.targetMedianPrice);
+      const analystCountRaw = toFiniteNumber(fin.numberOfAnalystOpinions);
+      const analystCount = analystCountRaw !== null ? Math.round(analystCountRaw) : null;
+      const recommendationKey =
+        typeof fin.recommendationKey === 'string' &&
+        fin.recommendationKey.trim() &&
+        fin.recommendationKey.trim().toLowerCase() !== 'none'
+          ? fin.recommendationKey.trim().toLowerCase()
+          : null;
+
       const data: YahooFundamentals = {
         trailingPE: trailingPERaw !== null ? Number(trailingPERaw.toFixed(2)) : null,
         forwardPE: forwardPERaw !== null ? Number(forwardPERaw.toFixed(2)) : null,
@@ -721,6 +749,13 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
         financialCurrency,
         sharesOutstanding,
         annualNetIncome,
+        finCurrentPrice,
+        analystTargetPrice,
+        analystTargetLow,
+        analystTargetHigh,
+        analystTargetMedian,
+        analystCount,
+        recommendationKey,
       };
 
       fundamentalsCache.set(symbol, { data, expiresAt: now + 5 * 60 * 1000 });
@@ -966,6 +1001,17 @@ async function createServer() {
             ? Number(chart.latestRsi14.toFixed(2))
             : null;
 
+        // Guard against LSE GBp pence mismatch vs normalized GBP quote price
+        const targetScale =
+          fund.finCurrentPrice &&
+          price > 0 &&
+          fund.finCurrentPrice / price > 80 &&
+          fund.finCurrentPrice / price < 120
+            ? 0.01
+            : 1;
+        const scaleTarget = (val: number | null) =>
+          val !== null && val > 0 ? Number((val * targetScale).toFixed(2)) : null;
+
         return {
           symbol: sym,
           name: quote?.name || chart?.name || sym,
@@ -984,6 +1030,12 @@ async function createServer() {
           avgPe,
           medianPe,
           peHistory,
+          analystTargetPrice: scaleTarget(fund.analystTargetPrice),
+          analystTargetLow: scaleTarget(fund.analystTargetLow),
+          analystTargetHigh: scaleTarget(fund.analystTargetHigh),
+          analystTargetMedian: scaleTarget(fund.analystTargetMedian),
+          analystCount: fund.analystCount,
+          recommendationKey: fund.recommendationKey,
           netDebt: fund.netDebt,
           totalDebt: fund.totalDebt,
           totalCash: fund.totalCash,

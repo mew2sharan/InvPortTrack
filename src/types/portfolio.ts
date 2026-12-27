@@ -335,6 +335,8 @@ export interface WatchlistItem {
   currency?: string;
   addedAt: number;
   notes?: string;
+  customPe?: number | null;
+  userTargetPrice?: number | null;
 }
 
 export interface WatchlistMetrics {
@@ -355,6 +357,12 @@ export interface WatchlistMetrics {
   avgPe: number | null;
   medianPe: number | null;
   peHistory: Array<{ year: string; pe: number }>;
+  analystTargetPrice: number | null;
+  analystTargetLow: number | null;
+  analystTargetHigh: number | null;
+  analystTargetMedian: number | null;
+  analystCount: number | null;
+  recommendationKey: string | null;
   netDebt: number | null;
   totalDebt: number | null;
   totalCash: number | null;
