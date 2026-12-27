@@ -21,9 +21,27 @@ export interface Trade {
   ticker: string;
   type: TradeType;
   shares: number;
-  price: number;
+  price: number; // execution price in original currency
+  priceSek?: number; // execution price converted to SEK at trade time
+  currency?: string; // original currency code (USD, SEK, EUR, ...)
+  pe?: number | null; // live P/E ratio at trade time
+  rsi14?: number | null; // live RSI14 at trade time
   fees: number;
   notes: string;
+}
+
+export interface TradeLiveMetrics {
+  symbol: string;
+  price: number;
+  currency: string;
+  fxToSek: number;
+  priceSek: number;
+  pe: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  rsi14: number | null;
+  fetchedAt: number;
+  source: 'live' | 'snapshot' | 'fallback';
 }
 
 export type DividendStatus = 'RECEIVED' | 'UPCOMING';
@@ -202,6 +220,10 @@ export interface ColumnMapping {
   type: number;
   shares: number;
   price: number;
+  priceSek?: number;
+  currency?: number;
+  pe?: number;
+  rsi14?: number;
   fees: number;
   notes: number;
 }

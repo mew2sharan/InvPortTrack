@@ -1,4 +1,4 @@
-import { ChartRange, DividendInfo, MarketChartData, MarketQuote, TickerSearchResult } from '../types/portfolio';
+import { ChartRange, DividendInfo, MarketChartData, MarketQuote, TickerSearchResult, TradeLiveMetrics } from '../types/portfolio';
 
 // Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
@@ -308,6 +308,74 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
     result[c] = snapshot?.fxToSek?.[c] || fallbackRates[c] || 10.85;
   });
   return result;
+}
+
+export async function fetchLiveTradeMetrics(
+  symbol: string,
+  fallbackPrice?: number,
+  fallbackCurrency?: string
+): Promise<TradeLiveMetrics> {
+  const clean = symbol.trim().toUpperCase();
+  const now = Date.now();
+  const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
+  if (!isGitHubPages && clean) {
+    try {
+      const qs = new URLSearchParams({ symbol: clean, fresh: '1', _: String(now) });
+      const res = await fetch(`/api/market/metrics?${qs.toString()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as Partial<TradeLiveMetrics>;
+        if (typeof data?.price === 'number' && data.price >= 0) {
+          const currency = normalizeCurrency(data.currency || fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD'));
+          const fxToSek = currency === 'SEK' ? 1 : typeof data.fxToSek === 'number' && data.fxToSek > 0 ? data.fxToSek : 1;
+          const price = data.price > 0 ? data.price : fallbackPrice || 0;
+          return {
+            symbol: clean,
+            price,
+            currency,
+            fxToSek,
+            priceSek: price > 0 ? Number((price * fxToSek).toFixed(2)) : 0,
+            pe: typeof data.pe === 'number' && Number.isFinite(data.pe) ? Number(data.pe.toFixed(2)) : null,
+            trailingPE: typeof data.trailingPE === 'number' && Number.isFinite(data.trailingPE) ? Number(data.trailingPE.toFixed(2)) : null,
+            forwardPE: typeof data.forwardPE === 'number' && Number.isFinite(data.forwardPE) ? Number(data.forwardPE.toFixed(2)) : null,
+            rsi14: typeof data.rsi14 === 'number' && Number.isFinite(data.rsi14) ? Number(data.rsi14.toFixed(2)) : null,
+            fetchedAt: data.fetchedAt || now,
+            source: 'live',
+          };
+        }
+      }
+    } catch {
+      // Fall through to snapshot / chart fallback
+    }
+  }
+
+  // Fallback (e.g., static GitHub Pages host): compute RSI14 & FX-to-SEK from snapshot/chart
+  const [chart, fxMap] = await Promise.all([
+    fetchMarketChart(clean, '3mo').catch(() => null),
+    fetchFxRates([fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD')]).catch(() => ({ SEK: 1 } as Record<string, number>)),
+  ]);
+  const currency = normalizeCurrency(chart?.currency || fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD'));
+  const fxRates = currency === 'SEK' ? fxMap : await fetchFxRates([currency]).catch(() => fxMap);
+  const fxToSek = currency === 'SEK' ? 1 : fxRates[currency] || 1;
+  const price = fallbackPrice && fallbackPrice > 0 ? fallbackPrice : chart?.price || 0;
+  const rsi14 =
+    typeof chart?.latestRsi14 === 'number' && Number.isFinite(chart.latestRsi14)
+      ? Number(chart.latestRsi14.toFixed(2))
+      : null;
+
+  return {
+    symbol: clean,
+    price,
+    currency,
+    fxToSek,
+    priceSek: price > 0 ? Number((price * fxToSek).toFixed(2)) : 0,
+    pe: null,
+    trailingPE: null,
+    forwardPE: null,
+    rsi14,
+    fetchedAt: now,
+    source: chart ? 'snapshot' : 'fallback',
+  };
 }
 
 export function computeTechnicalIndicators(closes: number[]): {

@@ -46,6 +46,7 @@ import {
   deleteTradeFromSheet,
   ensureDividendsTab,
   ensureFundTab,
+  ensureTradeMetricColumns,
   getDefaultFundTabName,
   getSpreadsheetMetadata,
   readDividendsFromSheet,
@@ -766,34 +767,51 @@ export default function App() {
 
   const handleSubmitTradeForm = (
     tradeInput: Omit<Trade, 'rowIndex'>,
-    _currency: string,
+    currency: string,
     editingRowIndex?: number
   ) => {
     if (!accessToken || !connectedSheet) return;
 
+    const origCurrency = tradeInput.currency || currency || 'USD';
     const gross = tradeInput.shares * tradeInput.price;
     const net = tradeInput.type === 'BUY' ? gross + tradeInput.fees : Math.max(0, gross - tradeInput.fees);
+    const sekLabel =
+      typeof tradeInput.priceSek === 'number'
+        ? formatCurrency(tradeInput.priceSek, 'SEK')
+        : origCurrency === 'SEK'
+          ? formatCurrency(tradeInput.price, 'SEK')
+          : 'N/A';
+    const peLabel = typeof tradeInput.pe === 'number' ? tradeInput.pe.toFixed(2) : 'N/A';
+    const rsiLabel = typeof tradeInput.rsi14 === 'number' ? tradeInput.rsi14.toFixed(2) : 'N/A';
 
     if (editingRowIndex) {
       setConfirmRequest({
         title: `Update Row #${editingRowIndex} in Google Sheet`,
         description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${connectedSheet.tabName}) with these updated transaction details?`,
         details: [
-          `Action: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price)}`,
-          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees)}`,
-          `Net Total: ${formatCurrency(net)}`,
+          `Action: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price, origCurrency)} (${sekLabel})`,
+          `Live Metrics: P/E ${peLabel} · RSI14 ${rsiLabel}`,
+          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees, origCurrency)}`,
+          `Net Total: ${formatCurrency(net, origCurrency)}`,
           tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (empty)',
         ],
         confirmLabel: 'Update Row in Sheet',
         variant: 'primary',
         onConfirm: async () => {
           try {
+            const activeMapping = await ensureTradeMetricColumns(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              connectedSheet.tabName,
+              columnMap
+            );
+            setColumnMap(activeMapping);
             await updateTradeInSheet(
               accessToken,
               connectedSheet.spreadsheetId,
               connectedSheet.tabName,
-              { ...tradeInput, rowIndex: editingRowIndex },
-              columnMap
+              { ...tradeInput, currency: origCurrency, rowIndex: editingRowIndex },
+              activeMapping
             );
             setTradeModalOpen(false);
             setEditingTrade(null);
@@ -819,21 +837,29 @@ export default function App() {
         title: `Append ${tradeInput.type} Order to Google Sheet`,
         description: `Add this new transaction row to "${connectedSheet.title}" (${connectedSheet.tabName})?`,
         details: [
-          `Order: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price)}`,
-          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees)}`,
-          `Net Total: ${formatCurrency(net)}`,
+          `Order: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price, origCurrency)} (${sekLabel})`,
+          `Live Metrics: P/E ${peLabel} · RSI14 ${rsiLabel}`,
+          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees, origCurrency)}`,
+          `Net Total: ${formatCurrency(net, origCurrency)}`,
           tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (none)',
         ],
         confirmLabel: 'Save Trade to Sheet',
         variant: 'primary',
         onConfirm: async () => {
           try {
+            const activeMapping = await ensureTradeMetricColumns(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              connectedSheet.tabName,
+              columnMap
+            );
+            setColumnMap(activeMapping);
             await appendTradeToSheet(
               accessToken,
               connectedSheet.spreadsheetId,
               connectedSheet.tabName,
-              tradeInput,
-              columnMap
+              { ...tradeInput, currency: origCurrency },
+              activeMapping
             );
             setTradeModalOpen(false);
             await loadTrades(accessToken, connectedSheet);
@@ -1600,7 +1626,7 @@ export default function App() {
               onHeadersInitialized={async () => {
                 if (connectedSheet) {
                   await loadTrades(accessToken, connectedSheet);
-                  pushToast('Headers Written', `Initialized A1:G1 in "${connectedSheet.tabName}".`, 'info');
+                  pushToast('Headers Written', `Initialized A1:K1 in "${connectedSheet.tabName}".`, 'info');
                 }
               }}
               onRequestConfirm={setConfirmRequest}

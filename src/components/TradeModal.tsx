@@ -5,9 +5,15 @@ import {
   MarketQuote,
   TickerSearchResult,
   Trade,
+  TradeLiveMetrics,
   TradeType,
 } from '../types/portfolio';
-import { fetchMarketQuotes, QuoteSource, searchMarketTickers } from '../services/marketApi';
+import {
+  fetchLiveTradeMetrics,
+  fetchMarketQuotes,
+  QuoteSource,
+  searchMarketTickers,
+} from '../services/marketApi';
 import {
   AVANZA_COURTAGE_CLASSES,
   calculateAvanzaFee,
@@ -68,6 +74,8 @@ export function TradeModal({
   const [quoteSource, setQuoteSource] = useState<QuoteSource | null>(null);
   const [quoteFetchedAt, setQuoteFetchedAt] = useState<number | null>(null);
   const [loadingQuote, setLoadingQuote] = useState(false);
+  const [liveMetrics, setLiveMetrics] = useState<TradeLiveMetrics | null>(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
   const [submittingLive, setSubmittingLive] = useState(false);
 
   const quoteReqIdRef = useRef(0);
@@ -94,9 +102,13 @@ export function TradeModal({
       const reqId = ++quoteReqIdRef.current;
       lastLookedUpTickerRef.current = clean;
       setLoadingQuote(true);
+      setLoadingMetrics(true);
 
       try {
-        const res = await fetchMarketQuotes([clean], { forceLive: true });
+        const [res, metrics] = await Promise.all([
+          fetchMarketQuotes([clean], { forceLive: true }),
+          fetchLiveTradeMetrics(clean).catch(() => null),
+        ]);
         if (reqId !== quoteReqIdRef.current) {
           return { quote: null, source: null, fetchedAt: null };
         }
@@ -108,6 +120,7 @@ export function TradeModal({
         setLiveQuote(q);
         setQuoteSource(src);
         setQuoteFetchedAt(fetchedAt);
+        setLiveMetrics(metrics);
 
         if (q && src !== 'fallback') {
           onQuoteFetchedRef.current?.(q);
@@ -130,11 +143,13 @@ export function TradeModal({
           setLiveQuote(null);
           setQuoteSource(null);
           setQuoteFetchedAt(null);
+          setLiveMetrics(null);
         }
         return { quote: null, source: null, fetchedAt: null };
       } finally {
         if (reqId === quoteReqIdRef.current) {
           setLoadingQuote(false);
+          setLoadingMetrics(false);
         }
       }
     },
@@ -154,6 +169,7 @@ export function TradeModal({
     priceManuallyEditedRef.current = false;
     setQuoteSource(null);
     setQuoteFetchedAt(null);
+    setLiveMetrics(null);
 
     if (editingTrade) {
       const sym = editingTrade.ticker.trim().toUpperCase();
@@ -165,7 +181,7 @@ export function TradeModal({
       setNotes(editingTrade.notes);
       setLiveQuote(existingQuotesRef.current[sym] || null);
       lastLookedUpTickerRef.current = sym;
-      // Fetch current live quote for reference without overwriting historical recorded price
+      // Fetch current live quote & metrics for reference without overwriting historical recorded price
       void lookupQuote(sym, { applyPrice: false });
     } else {
       const initTicker = (defaultTicker || '').trim().toUpperCase();
@@ -247,28 +263,46 @@ export function TradeModal({
 
     let resolvedPrice = numPrice;
     let resolvedCurrency = localCurrency;
+    let resolvedMetrics = liveMetrics && liveMetrics.symbol === cleanTicker ? liveMetrics : null;
 
-    // For new Buy/Sell orders using live pricing (not manually overridden), always ensure a fresh quote
+    // For new Buy/Sell orders using live pricing (not manually overridden), always ensure a fresh quote & metrics
     const isGitHubPages =
       typeof window !== 'undefined' && window.location.hostname.includes('github.io');
     const quoteMatchesTicker =
       liveQuote && liveQuote.symbol.toUpperCase() === cleanTicker && quoteSource !== 'fallback';
     const quoteIsStale =
       !quoteFetchedAt || Date.now() - quoteFetchedAt > LIVE_QUOTE_MAX_AGE_MS;
+    const needsMetricsRefresh =
+      !editingTrade &&
+      (!resolvedMetrics || loadingMetrics || (!isGitHubPages && quoteIsStale));
     const shouldRefreshBeforeSubmit =
       !editingTrade &&
-      (!priceManuallyEditedRef.current || !(resolvedPrice > 0)) &&
-      (!quoteMatchesTicker || loadingQuote || (!isGitHubPages && quoteIsStale));
+      ((!priceManuallyEditedRef.current || !(resolvedPrice > 0)) &&
+        (!quoteMatchesTicker || loadingQuote || (!isGitHubPages && quoteIsStale)) ||
+        needsMetricsRefresh);
 
     if (shouldRefreshBeforeSubmit) {
       setSubmittingLive(true);
       try {
-        const fresh = await lookupQuote(cleanTicker, {
-          applyPrice: !priceManuallyEditedRef.current || !(resolvedPrice > 0),
-        });
-        if (fresh.quote && fresh.source !== 'fallback') {
+        const [fresh, freshMetrics] = await Promise.all([
+          lookupQuote(cleanTicker, {
+            applyPrice: !priceManuallyEditedRef.current || !(resolvedPrice > 0),
+          }),
+          fetchLiveTradeMetrics(cleanTicker, resolvedPrice > 0 ? resolvedPrice : undefined, resolvedCurrency).catch(
+            () => null
+          ),
+        ]);
+        if (
+          !priceManuallyEditedRef.current &&
+          fresh.quote &&
+          fresh.source !== 'fallback'
+        ) {
           resolvedPrice = Number(fresh.quote.price.toFixed(2));
           resolvedCurrency = inferCurrencyFromTicker(cleanTicker, fresh.quote.currency);
+        }
+        if (freshMetrics) {
+          resolvedMetrics = freshMetrics;
+          setLiveMetrics(freshMetrics);
         }
       } finally {
         setSubmittingLive(false);
@@ -279,6 +313,28 @@ export function TradeModal({
       setError('Execution price per share must be greater than zero.');
       return;
     }
+
+    const fxToSek =
+      resolvedCurrency === 'SEK'
+        ? 1
+        : resolvedMetrics?.fxToSek && resolvedMetrics.fxToSek > 0
+          ? resolvedMetrics.fxToSek
+          : undefined;
+    const computedPriceSek =
+      resolvedCurrency === 'SEK'
+        ? Number(resolvedPrice.toFixed(2))
+        : fxToSek
+          ? Number((resolvedPrice * fxToSek).toFixed(2))
+          : editingTrade?.priceSek;
+
+    const finalPe =
+      editingTrade && editingTrade.pe !== undefined && editingTrade.pe !== null
+        ? editingTrade.pe
+        : resolvedMetrics?.pe ?? null;
+    const finalRsi14 =
+      editingTrade && editingTrade.rsi14 !== undefined && editingTrade.rsi14 !== null
+        ? editingTrade.rsi14
+        : resolvedMetrics?.rsi14 ?? null;
 
     const finalFee = calculateAvanzaFee({
       ticker: cleanTicker,
@@ -295,6 +351,10 @@ export function TradeModal({
         type,
         shares: numShares,
         price: resolvedPrice,
+        priceSek: computedPriceSek,
+        currency: resolvedCurrency,
+        pe: finalPe,
+        rsi14: finalRsi14,
         fees: finalFee,
         notes: notes.trim(),
       },
@@ -476,69 +536,121 @@ export function TradeModal({
           </div>
 
           {(liveQuote || loadingQuote) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-200 py-2 text-xs dark:border-slate-800">
-              <div className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-400">
-                {liveQuote ? (
-                  <>
-                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-200">
-                      {liveQuote.symbol}
+            <div className="space-y-2 border-y border-slate-200 py-2.5 text-xs dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-400">
+                  {liveQuote ? (
+                    <>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-200">
+                        {liveQuote.symbol}
+                      </span>
+                      {' · '}
+                      <span>{liveQuote.name}</span>
+                      {' · '}
+                      <span className="font-mono">{liveQuote.currency}</span>
+                      {quoteSource === 'live' && quoteFetchedAt && (
+                        <span className="ml-2 font-mono text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                          Live · {formatQuoteTime(quoteFetchedAt)}
+                        </span>
+                      )}
+                      {quoteSource === 'snapshot' && quoteFetchedAt && (
+                        <span className="ml-2 font-mono text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                          Snapshot · {formatQuoteTime(quoteFetchedAt)}
+                        </span>
+                      )}
+                      {quoteSource === 'fallback' && (
+                        <span className="ml-2 font-mono text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                          Live quote unavailable
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Fetching live market quote...
                     </span>
-                    {' · '}
-                    <span>{liveQuote.name}</span>
-                    {' · '}
-                    <span className="font-mono">{liveQuote.currency}</span>
-                    {quoteSource === 'live' && quoteFetchedAt && (
-                      <span className="ml-2 font-mono text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                        Live · {formatQuoteTime(quoteFetchedAt)}
-                      </span>
-                    )}
-                    {quoteSource === 'snapshot' && quoteFetchedAt && (
-                      <span className="ml-2 font-mono text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                        Snapshot · {formatQuoteTime(quoteFetchedAt)}
-                      </span>
-                    )}
-                    {quoteSource === 'fallback' && (
-                      <span className="ml-2 font-mono text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                        Live quote unavailable
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Fetching live market quote...
-                  </span>
-                )}
-              </div>
+                  )}
+                </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                {liveQuote && quoteSource !== 'fallback' && (priceDiffersFromQuote || Boolean(editingTrade)) && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {liveQuote &&
+                    quoteSource !== 'fallback' &&
+                    (priceDiffersFromQuote || Boolean(editingTrade)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          priceManuallyEditedRef.current = false;
+                          setPrice(liveQuote.price.toFixed(2));
+                        }}
+                        className="font-mono font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        Use {formatCurrency(liveQuote.price, liveQuote.currency)}
+                      </button>
+                    )}
                   <button
                     type="button"
+                    disabled={loadingQuote || !ticker.trim()}
                     onClick={() => {
-                      priceManuallyEditedRef.current = false;
-                      setPrice(liveQuote.price.toFixed(2));
+                      if (!editingTrade) priceManuallyEditedRef.current = false;
+                      void lookupQuote(ticker, {
+                        applyPrice: !editingTrade,
+                        forceApplyPrice: !editingTrade,
+                      });
                     }}
-                    className="font-mono font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    title="Refresh live market price, SEK rate, P/E, and RSI14"
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px] text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
-                    Use {formatCurrency(liveQuote.price, liveQuote.currency)}
+                    <RefreshCw className={`h-3 w-3 ${loadingQuote ? 'animate-spin' : ''}`} />
+                    {loadingQuote ? 'Fetching' : 'Refresh'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  disabled={loadingQuote || !ticker.trim()}
-                  onClick={() => {
-                    if (!editingTrade) priceManuallyEditedRef.current = false;
-                    void lookupQuote(ticker, {
-                      applyPrice: !editingTrade,
-                      forceApplyPrice: !editingTrade,
-                    });
-                  }}
-                  title="Refresh live market price"
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 font-mono text-[11px] text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingQuote ? 'animate-spin' : ''}`} />
-                  {loadingQuote ? 'Fetching' : 'Refresh'}
-                </button>
+                </div>
+              </div>
+
+              {/* Live sheet snapshot metrics (Price SEK, P/E, RSI14) */}
+              <div className="grid grid-cols-3 gap-2 border-t border-slate-100 pt-2 font-mono text-[11px] tabular-nums dark:border-slate-800/80">
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Price (SEK): </span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {localCurrency === 'SEK'
+                      ? numPrice > 0
+                        ? formatCurrency(numPrice, 'SEK')
+                        : '—'
+                      : liveMetrics?.fxToSek && numPrice > 0
+                        ? formatCurrency(numPrice * liveMetrics.fxToSek, 'SEK')
+                        : loadingMetrics
+                          ? '...'
+                          : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">Live P/E: </span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {liveMetrics?.pe !== null && liveMetrics?.pe !== undefined
+                      ? liveMetrics.pe.toFixed(2)
+                      : loadingMetrics
+                        ? '...'
+                        : 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 dark:text-slate-400">RSI14: </span>
+                  <span
+                    className={`font-semibold ${
+                      liveMetrics?.rsi14 === null || liveMetrics?.rsi14 === undefined
+                        ? 'text-slate-900 dark:text-slate-100'
+                        : liveMetrics.rsi14 >= 70
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : liveMetrics.rsi14 <= 30
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {liveMetrics?.rsi14 !== null && liveMetrics?.rsi14 !== undefined
+                      ? liveMetrics.rsi14.toFixed(2)
+                      : loadingMetrics
+                        ? '...'
+                        : 'N/A'}
+                  </span>
+                </div>
               </div>
             </div>
           )}

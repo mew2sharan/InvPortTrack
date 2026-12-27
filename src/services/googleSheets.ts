@@ -17,7 +17,19 @@ export class AuthExpiredError extends Error {
   }
 }
 
-export const DEFAULT_HEADERS = ['Date', 'Ticker', 'Type', 'Shares', 'Price', 'Fees', 'Notes'];
+export const DEFAULT_HEADERS = [
+  'Date',
+  'Ticker',
+  'Type',
+  'Shares',
+  'Price',
+  'PriceSEK',
+  'Currency',
+  'PE',
+  'RSI14',
+  'Fees',
+  'Notes',
+];
 export const DIVIDEND_TAB_NAME = 'Dividends';
 export const DIVIDEND_HEADERS = [
   'Date',
@@ -52,8 +64,12 @@ export const DEFAULT_COLUMN_MAP: ColumnMapping = {
   type: 2,
   shares: 3,
   price: 4,
-  fees: 5,
-  notes: 6,
+  priceSek: 5,
+  currency: 6,
+  pe: 7,
+  rsi14: 8,
+  fees: 9,
+  notes: 10,
 };
 
 export function parseSpreadsheetId(input: string): string | null {
@@ -455,7 +471,8 @@ export async function initializeTabHeaders(
   spreadsheetId: string,
   tabName: string
 ): Promise<void> {
-  const range = `${escapeTabName(tabName)}!A1:G1`;
+  const lastCol = colIndexToLetter(DEFAULT_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
     accessToken,
@@ -473,14 +490,29 @@ export async function initializeTabHeaders(
 function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; hasRecognizedHeaders: boolean } {
   const normalized = headerRow.map((h) => String(h || '').trim().toLowerCase());
 
-  const findCol = (patterns: string[]): number =>
-    normalized.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+  const findCol = (patterns: string[], excludePatterns: string[] = []): number =>
+    normalized.findIndex(
+      (h) =>
+        h.length > 0 &&
+        !excludePatterns.some((ex) => h.includes(ex)) &&
+        patterns.some((p) => h === p || h.includes(p))
+    );
 
   const date = findCol(['date', 'trade date', 'executed', 'time']);
   const ticker = findCol(['ticker', 'symbol', 'stock', 'asset']);
   const type = findCol(['type', 'action', 'side', 'buy/sell', 'direction']);
   const shares = findCol(['shares', 'quantity', 'qty', 'units', 'amount']);
-  const price = findCol(['price', 'unit price', 'cost', 'exec price', 'fill']);
+  const priceSek = findCol(['pricesek', 'price sek', 'price in sek', 'sek price', 'price_sek']);
+  const price = findCol(
+    ['price', 'unit price', 'cost', 'exec price', 'fill'],
+    ['sek', 'pricesek']
+  );
+  const currency = findCol(['currency', 'cur', 'ccy', 'orig currency']);
+  const pe = normalized.findIndex((h) => {
+    const clean = h.replace(/[^a-z0-9]/g, '');
+    return clean === 'pe' || clean === 'peratio' || clean === 'trailingpe' || h.includes('p/e');
+  });
+  const rsi14 = findCol(['rsi14', 'rsi 14', 'rsi_14', 'rsi']);
   const fees = findCol(['fees', 'fee', 'commission', 'brokerage']);
   const notes = findCol(['notes', 'note', 'memo', 'comment', 'description']);
 
@@ -494,6 +526,10 @@ function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; has
         type: type !== -1 ? type : 2,
         shares: shares !== -1 ? shares : 3,
         price: price !== -1 ? price : 4,
+        priceSek: priceSek !== -1 ? priceSek : undefined,
+        currency: currency !== -1 ? currency : undefined,
+        pe: pe !== -1 ? pe : undefined,
+        rsi14: rsi14 !== -1 ? rsi14 : undefined,
         fees: fees !== -1 ? fees : 5,
         notes: notes !== -1 ? notes : 6,
       },
@@ -504,6 +540,63 @@ function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; has
     hasRecognizedHeaders: false,
     mapping: { ...DEFAULT_COLUMN_MAP },
   };
+}
+
+/**
+ * Ensures an existing Trades sheet has PriceSEK, Currency, PE, and RSI14 header columns.
+ * Existing columns (including legacy 7-column layouts) are NEVER shifted or overwritten;
+ * any missing columns are appended safely to the right of the header row.
+ */
+export async function ensureTradeMetricColumns(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  currentMapping: ColumnMapping
+): Promise<ColumnMapping> {
+  const needsAny =
+    currentMapping.priceSek === undefined ||
+    currentMapping.currency === undefined ||
+    currentMapping.pe === undefined ||
+    currentMapping.rsi14 === undefined;
+
+  if (!needsAny) return currentMapping;
+
+  const headerRes = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${escapeTabName(tabName)}!A1:P1`)}`,
+    accessToken
+  );
+  const existingHeaders = (headerRes.values?.[0] || []).map((h) => String(h ?? ''));
+  const nextHeaders = [...existingHeaders];
+  const updated: ColumnMapping = { ...currentMapping };
+
+  const addIfMissing = (key: 'priceSek' | 'currency' | 'pe' | 'rsi14', label: string) => {
+    if (updated[key] === undefined) {
+      updated[key] = nextHeaders.length;
+      nextHeaders.push(label);
+    }
+  };
+
+  addIfMissing('priceSek', 'PriceSEK');
+  addIfMissing('currency', 'Currency');
+  addIfMissing('pe', 'PE');
+  addIfMissing('rsi14', 'RSI14');
+
+  const lastCol = colIndexToLetter(nextHeaders.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [nextHeaders],
+      }),
+    }
+  );
+
+  return updated;
 }
 
 function parseNumericCell(raw: unknown): number {
@@ -547,7 +640,7 @@ export async function readTradesFromSheet(
   hasRecognizedHeaders: boolean;
   columnMap: ColumnMapping;
 }> {
-  const range = `${escapeTabName(tabName)}!A1:M2000`;
+  const range = `${escapeTabName(tabName)}!A1:P2000`;
   const data = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     accessToken
@@ -567,6 +660,23 @@ export async function readTradesFromSheet(
   const headerRow = rows[0] || [];
   const { mapping, hasRecognizedHeaders } = detectColumnMapping(headerRow);
   const startRowIdx = hasRecognizedHeaders ? 1 : 0;
+
+  const parseOptionalPositive = (idx: number | undefined, row: string[]): number | undefined => {
+    if (idx === undefined) return undefined;
+    const raw = String(row[idx] ?? '').trim();
+    if (!raw) return undefined;
+    const val = parseNumericCell(raw);
+    return Number.isFinite(val) && val > 0 ? val : undefined;
+  };
+
+  const parseOptionalNumber = (idx: number | undefined, row: string[]): number | null | undefined => {
+    if (idx === undefined) return undefined;
+    const raw = String(row[idx] ?? '').trim();
+    if (!raw) return null;
+    const cleaned = raw.replace(/[$,%\s,]/g, '').trim();
+    const parsed = Number.parseFloat(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
 
   const trades: Trade[] = [];
   for (let i = startRowIdx; i < rows.length; i++) {
@@ -589,6 +699,10 @@ export async function readTradesFromSheet(
     const fees = Math.abs(parseNumericCell(row[mapping.fees]));
     const date = normalizeDateString(row[mapping.date]);
     const notes = String(row[mapping.notes] ?? '').trim();
+    const priceSek = parseOptionalPositive(mapping.priceSek, row);
+    const currencyRaw = mapping.currency !== undefined ? String(row[mapping.currency] ?? '').trim().toUpperCase() : '';
+    const pe = parseOptionalNumber(mapping.pe, row);
+    const rsi14 = parseOptionalNumber(mapping.rsi14, row);
 
     trades.push({
       rowIndex: i + 1, // 1-based sheet row number
@@ -597,6 +711,10 @@ export async function readTradesFromSheet(
       type,
       shares,
       price,
+      priceSek,
+      currency: currencyRaw || undefined,
+      pe,
+      rsi14,
       fees,
       notes,
     });
@@ -612,21 +730,46 @@ export async function readTradesFromSheet(
 }
 
 function buildRowValues(trade: Omit<Trade, 'rowIndex'>, columnMap: ColumnMapping): (string | number)[] {
-  const maxIdx = Math.max(
+  const indices = [
     columnMap.date,
     columnMap.ticker,
     columnMap.type,
     columnMap.shares,
     columnMap.price,
     columnMap.fees,
-    columnMap.notes
-  );
+    columnMap.notes,
+  ];
+  if (columnMap.priceSek !== undefined) indices.push(columnMap.priceSek);
+  if (columnMap.currency !== undefined) indices.push(columnMap.currency);
+  if (columnMap.pe !== undefined) indices.push(columnMap.pe);
+  if (columnMap.rsi14 !== undefined) indices.push(columnMap.rsi14);
+
+  const maxIdx = Math.max(...indices);
   const row: (string | number)[] = new Array(maxIdx + 1).fill('');
   row[columnMap.date] = trade.date;
   row[columnMap.ticker] = trade.ticker.trim().toUpperCase();
   row[columnMap.type] = trade.type;
   row[columnMap.shares] = trade.shares;
   row[columnMap.price] = trade.price;
+  if (columnMap.priceSek !== undefined) {
+    row[columnMap.priceSek] =
+      typeof trade.priceSek === 'number' && Number.isFinite(trade.priceSek)
+        ? Number(trade.priceSek.toFixed(2))
+        : '';
+  }
+  if (columnMap.currency !== undefined) {
+    row[columnMap.currency] = trade.currency ? trade.currency.toUpperCase() : '';
+  }
+  if (columnMap.pe !== undefined) {
+    row[columnMap.pe] =
+      typeof trade.pe === 'number' && Number.isFinite(trade.pe) ? Number(trade.pe.toFixed(2)) : '';
+  }
+  if (columnMap.rsi14 !== undefined) {
+    row[columnMap.rsi14] =
+      typeof trade.rsi14 === 'number' && Number.isFinite(trade.rsi14)
+        ? Number(trade.rsi14.toFixed(2))
+        : '';
+  }
   row[columnMap.fees] = trade.fees;
   row[columnMap.notes] = trade.notes;
   return row;

@@ -160,9 +160,9 @@ export function SheetSelectorView({
     if (!connectedSheet) return;
     onRequestConfirm({
       title: 'Write Portfolio Column Headers',
-      description: `Write the standard header row into cells A1:G1 of "${connectedSheet.tabName}" in "${connectedSheet.title}"?`,
+      description: `Write the standard header row into cells A1:K1 of "${connectedSheet.tabName}" in "${connectedSheet.title}"?`,
       details: [
-        `Target Range: ${connectedSheet.tabName}!A1:G1`,
+        `Target Range: ${connectedSheet.tabName}!A1:K1`,
         `Columns: ${DEFAULT_HEADERS.join(' · ')}`,
       ],
       confirmLabel: 'Write Headers',
@@ -249,7 +249,7 @@ export function SheetSelectorView({
                   onClick={handleInitializeHeaders}
                   className="rounded-md bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
                 >
-                  Initialize Ledger Headers (A1:G1)
+                  Initialize Ledger Headers (A1:K1)
                 </button>
               )}
             </div>

@@ -56,11 +56,23 @@ export function TransactionsView({
   }, [trades, search, sideFilter]);
 
   const handleExportCsv = () => {
-    const header = ['Date', 'Ticker', 'Currency', 'Type', 'Shares', 'Price', 'AvanzaFee', 'Notes'];
+    const header = [
+      'Date',
+      'Ticker',
+      'Type',
+      'Shares',
+      'Price',
+      'PriceSEK',
+      'Currency',
+      'PE',
+      'RSI14',
+      'AvanzaFee',
+      'Notes',
+    ];
     const lines = [
       header.join(','),
       ...filtered.map((t) => {
-        const currency = inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
+        const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
         const avanzaFee = calculateAvanzaFee({
           ticker: t.ticker,
           currency,
@@ -72,10 +84,13 @@ export function TransactionsView({
         return [
           t.date,
           t.ticker,
-          currency,
           t.type,
           t.shares,
           t.price,
+          t.priceSek ?? (currency === 'SEK' ? t.price : ''),
+          currency,
+          t.pe ?? '',
+          t.rsi14 ?? '',
           avanzaFee,
           `"${t.notes.replace(/"/g, '""')}"`,
         ].join(',');
@@ -195,7 +210,10 @@ export function TransactionsView({
                 <th className="px-3 py-3 font-medium">Ticker</th>
                 <th className="px-3 py-3 font-medium">Side</th>
                 <th className="px-3 py-3 text-right font-medium">Shares</th>
-                <th className="px-3 py-3 text-right font-medium">Price</th>
+                <th className="px-3 py-3 text-right font-medium">Price (Orig)</th>
+                <th className="px-3 py-3 text-right font-medium">Price (SEK)</th>
+                <th className="px-3 py-3 text-right font-medium">P/E</th>
+                <th className="px-3 py-3 text-right font-medium">RSI14</th>
                 <th className="px-3 py-3 text-right font-medium">Avanza Fee</th>
                 <th className="px-3 py-3 text-right font-medium">Net Value</th>
                 <th className="px-3 py-3 font-medium">Notes</th>
@@ -205,7 +223,7 @@ export function TransactionsView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {filtered.map((t) => {
                 const isBuy = t.type === 'BUY';
-                const currency = inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
+                const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
                 const feeBreakdown = calculateAvanzaFee({
                   ticker: t.ticker,
                   currency,
@@ -252,6 +270,29 @@ export function TransactionsView({
                     </td>
                     <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                       {formatCurrency(t.price, currency)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+                      {t.priceSek !== undefined
+                        ? formatCurrency(t.priceSek, 'SEK')
+                        : currency === 'SEK'
+                          ? formatCurrency(t.price, 'SEK')
+                          : '—'}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                      {typeof t.pe === 'number' ? t.pe.toFixed(2) : '—'}
+                    </td>
+                    <td
+                      className={`px-3 py-3 text-right font-mono text-xs tabular-nums ${
+                        typeof t.rsi14 !== 'number'
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : t.rsi14 >= 70
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : t.rsi14 <= 30
+                              ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {typeof t.rsi14 === 'number' ? t.rsi14.toFixed(1) : '—'}
                     </td>
                     <td
                       className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400"

@@ -551,6 +551,92 @@ async function fetchRateToSek(currency: string): Promise<number | null> {
   }
 }
 
+let yahooCrumbCache: { cookie: string; crumb: string; expiresAt: number } | null = null;
+const peCache = new Map<string, { trailingPE: number | null; forwardPE: number | null; expiresAt: number }>();
+
+async function getYahooCrumb(forceRefresh = false): Promise<{ cookie: string; crumb: string } | null> {
+  const now = Date.now();
+  if (!forceRefresh && yahooCrumbCache && yahooCrumbCache.expiresAt > now) {
+    return { cookie: yahooCrumbCache.cookie, crumb: yahooCrumbCache.crumb };
+  }
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+  try {
+    const cookieRes = await fetch('https://fc.yahoo.com', {
+      headers: { 'User-Agent': ua },
+      redirect: 'manual',
+    });
+    const setCookies =
+      typeof (cookieRes.headers as any).getSetCookie === 'function'
+        ? ((cookieRes.headers as any).getSetCookie() as string[])
+        : [cookieRes.headers.get('set-cookie')].filter((x): x is string => Boolean(x));
+    const cookie = setCookies.map((c) => c.split(';')[0]).join('; ');
+    if (!cookie) return null;
+
+    const crumbRes = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
+      headers: { 'User-Agent': ua, Cookie: cookie },
+    });
+    if (!crumbRes.ok) return null;
+    const crumb = (await crumbRes.text()).trim();
+    if (!crumb || crumb.length > 64) return null;
+
+    yahooCrumbCache = { cookie, crumb, expiresAt: now + 30 * 60 * 1000 };
+    return { cookie, crumb };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYahooFundamentalPe(
+  symbol: string,
+  fresh = false
+): Promise<{ trailingPE: number | null; forwardPE: number | null }> {
+  const now = Date.now();
+  if (!fresh) {
+    const cached = peCache.get(symbol);
+    if (cached && cached.expiresAt > now) {
+      return { trailingPE: cached.trailingPE, forwardPE: cached.forwardPE };
+    }
+  }
+
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const auth = await getYahooCrumb(attempt === 1);
+    if (!auth) break;
+    try {
+      const url = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(
+        symbol
+      )}&crumb=${encodeURIComponent(auth.crumb)}`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': ua, Cookie: auth.cookie, Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (res.status === 401 || res.status === 403) {
+        continue; // retry once with fresh crumb
+      }
+      if (!res.ok) break;
+      const json = (await res.json()) as any;
+      const row = json?.quoteResponse?.result?.[0];
+      const trailingPE =
+        typeof row?.trailingPE === 'number' && Number.isFinite(row.trailingPE)
+          ? Number(row.trailingPE.toFixed(2))
+          : null;
+      const forwardPE =
+        typeof row?.forwardPE === 'number' && Number.isFinite(row.forwardPE)
+          ? Number(row.forwardPE.toFixed(2))
+          : null;
+      peCache.set(symbol, { trailingPE, forwardPE, expiresAt: now + 60 * 1000 });
+      return { trailingPE, forwardPE };
+    } catch {
+      break;
+    }
+  }
+
+  return { trailingPE: null, forwardPE: null };
+}
+
 async function createServer() {
   const app = express();
   app.use(express.json());
@@ -587,6 +673,45 @@ async function createServer() {
     });
 
     res.json({ quotes, failed, fetchedAt: Date.now() });
+  });
+
+  app.get('/api/market/metrics', async (req, res) => {
+    const sym = sanitizeSymbol(String(req.query.symbol || ''));
+    if (!sym) {
+      res.status(400).json({ error: 'Provide a valid ticker symbol.' });
+      return;
+    }
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+
+    const [quote, peData, chart] = await Promise.all([
+      fetchYahooQuote(sym, fresh),
+      fetchYahooFundamentalPe(sym, fresh),
+      fetchYahooChart(sym, '3mo'),
+    ]);
+
+    const currency = normalizeCurrency(quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD'));
+    const fxRateRaw = await fetchRateToSek(currency);
+    const fxToSek = currency === 'SEK' ? 1 : fxRateRaw && fxRateRaw > 0 ? Number(fxRateRaw.toFixed(4)) : 1;
+    const price = quote?.price ?? chart?.price ?? 0;
+    const priceSek = price > 0 ? Number((price * fxToSek).toFixed(2)) : 0;
+    const pe = peData.trailingPE ?? peData.forwardPE ?? null;
+    const rsi14 =
+      typeof chart?.latestRsi14 === 'number' && Number.isFinite(chart.latestRsi14)
+        ? Number(chart.latestRsi14.toFixed(2))
+        : null;
+
+    res.json({
+      symbol: sym,
+      price,
+      currency,
+      fxToSek,
+      priceSek,
+      pe,
+      trailingPE: peData.trailingPE,
+      forwardPE: peData.forwardPE,
+      rsi14,
+      fetchedAt: Date.now(),
+    });
   });
 
   app.get('/api/market/fx', async (req, res) => {
