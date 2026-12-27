@@ -5,12 +5,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SYMBOLS = [
-  // Major Benchmarks & Indexes
+  // Major Benchmarks & Global Indexes
   '^GSPC',
   '^IXIC',
   '^DJI',
   '^RUT',
   '^OMX',
+  '^OMXC25',
+  '^GDAXI',
+  '^NSEI',
+  '^HSI',
+  '^STI',
+  '^N225',
+  // Gold Options
+  'GC=F',
+  'GLD',
   // Popular US Stocks & ETFs
   'AAPL',
   'MSFT',
@@ -81,7 +90,7 @@ const SYMBOLS = [
   'ETH-USD',
 ];
 
-const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF'];
+const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF', 'INR', 'HKD', 'SGD', 'JPY'];
 
 const HEADERS = {
   'User-Agent':

@@ -71,8 +71,8 @@ import { DividendHistoryView } from './components/DividendHistoryView';
 import { AlertsView } from './components/AlertsView';
 import { TradeModal } from './components/TradeModal';
 import { CreateSheetModal } from './components/CreateSheetModal';
+import { BENCHMARK_SYMBOLS } from './constants/benchmarks';
 
-const BENCHMARK_SYMBOLS = ['^GSPC', '^IXIC', '^DJI', '^RUT'];
 const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 
 const STORAGE_THEME_KEY = 'meridian_theme';
@@ -163,7 +163,6 @@ export default function App() {
   const [pollIntervalSec, setPollIntervalSec] = useState<number>(0);
   const [selectedTrendSymbol, setSelectedTrendSymbol] = useState<string>('^GSPC');
   const [inspectToken, setInspectToken] = useState<number>(0);
-  const hasAutoSelectedTrendRef = useRef(false);
 
   // Automated Push Notifications & Price Alert state
   const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(() =>
@@ -398,17 +397,9 @@ export default function App() {
     [trades, quotes, avanzaClass, dividends]
   );
 
-  // Default selectedTrendSymbol to top holding ONCE when portfolio first loads
-  useEffect(() => {
-    if (!hasAutoSelectedTrendRef.current && holdings.length > 0) {
-      hasAutoSelectedTrendRef.current = true;
-      setSelectedTrendSymbol(holdings[0].ticker);
-    }
-  }, [holdings]);
-
-  // Gather all symbols to stream in real time
+  // Gather all symbols to stream / load quotes for (all global indexes & gold + holdings)
   const watchedSymbols = useMemo(() => {
-    const set = new Set<string>(['^GSPC', '^IXIC']);
+    const set = new Set<string>(BENCHMARK_SYMBOLS);
     trades.forEach((t) => {
       if (t.ticker) set.add(t.ticker.trim().toUpperCase());
     });

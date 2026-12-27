@@ -27,6 +27,8 @@ import {
   inferCountryForTicker,
 } from '../utils/portfolioMath';
 import { StockTechnicalChart } from './StockTechnicalChart';
+import { PortfolioVsIndexChart } from './PortfolioVsIndexChart';
+import { getBenchmarkBySymbol } from '../constants/benchmarks';
 
 const ALLOCATION_COLORS = [
   '#2563eb',
@@ -267,6 +269,7 @@ export function OverviewSection({
     const benchmarks = [
       { symbol: '^GSPC', label: 'S&P 500' },
       { symbol: '^IXIC', label: 'NASDAQ' },
+      { symbol: '^OMX', label: 'OMX Stockholm' },
     ];
     const existing = new Set(base.map((b) => b.symbol));
     benchmarks.forEach((bm) => {
@@ -380,23 +383,27 @@ export function OverviewSection({
         </div>
       </section>
 
-      {/* Real-Time Market Trends Chart (Full Width) */}
+      {/* Portfolio vs Indexes Comparison Chart */}
+      <PortfolioVsIndexChart
+        holdings={holdings}
+        darkMode={darkMode}
+        height={290}
+        onViewIndexes={() => onNavigate('trends')}
+      />
+
+      {/* Real-Time Technical Chart (Full Width) */}
       <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
         <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-slate-800">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Market Trends
+                Price &amp; Technicals
               </h2>
               <span className="text-xs text-slate-400" aria-hidden="true">
                 /
               </span>
               <span className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
-                {selectedSymbol === '^GSPC'
-                  ? 'S&P 500'
-                  : selectedSymbol === '^IXIC'
-                    ? 'NASDAQ'
-                    : selectedSymbol}
+                {getBenchmarkBySymbol(selectedSymbol)?.shortLabel || selectedSymbol}
               </span>
               {chartData?.name && (
                 <span className="max-w-[240px] truncate text-xs text-slate-500 dark:text-slate-400">
