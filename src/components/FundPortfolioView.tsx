@@ -291,7 +291,7 @@ export function FundPortfolioView({
             {formatCurrency(summary.totalValue, summary.currency)}
           </div>
           <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-            Cost basis: {formatCurrency(summary.totalCostBasis, summary.currency)}
+            Invested: {formatCurrency(summary.totalCostBasis, summary.currency)}
             {summary.isMultiCurrency ? ` · Mixed FX → ${summary.currency}` : ''}
           </div>
         </div>

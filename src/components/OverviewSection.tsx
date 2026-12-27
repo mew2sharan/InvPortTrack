@@ -414,7 +414,7 @@ export function OverviewSection({
           </div>
           <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             {isUnrealizedPositive ? '▲' : '▼'} {formatPercent(summary.unrealizedPnlPercent)}
-            {' · '}Basis {formatCurrency(summary.totalCostBasis, summary.currency)}
+            {' · '}Invested {formatCurrency(summary.totalCostBasis, summary.currency)}
           </div>
         </div>
 

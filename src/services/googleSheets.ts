@@ -87,7 +87,7 @@ export const HOLDINGS_HEADERS = [
   'Shares',
   'Avg Cost',
   'Currency',
-  'Cost Basis',
+  'Invested',
   'Last Price',
   'Market Value',
   'Total Return',
@@ -1947,6 +1947,32 @@ export async function ensureHoldingsTab(
       const firstRow = check.values?.[0] || [];
       if (firstRow.every((c) => !String(c ?? '').trim())) {
         await initializeHoldingsHeaders(accessToken, spreadsheetId, existing.title);
+      } else {
+        const nextHeaders = [...firstRow];
+        let changed = false;
+        nextHeaders.forEach((cell, idx) => {
+          const lower = String(cell ?? '').trim().toLowerCase();
+          if (lower === 'cost basis' || lower === 'basis') {
+            nextHeaders[idx] = 'Invested';
+            changed = true;
+          }
+        });
+        if (changed) {
+          const endCol = colIndexToLetter(nextHeaders.length - 1);
+          const putRange = `${escapeTabName(existing.title)}!A1:${endCol}1`;
+          await googleFetch(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(putRange)}?valueInputOption=USER_ENTERED`,
+            accessToken,
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                range: putRange,
+                majorDimension: 'ROWS',
+                values: [nextHeaders],
+              }),
+            }
+          );
+        }
       }
     } catch (err: any) {
       if (err?.name === 'AuthExpiredError') throw err;
@@ -2071,7 +2097,7 @@ export async function readHoldingsFromSheet(
   const colShares = hasHeader ? findCol(['shares', 'quantity', 'qty', 'units'], 2) : 2;
   const colAvgCost = hasHeader ? findCol(['avg cost', 'average cost', 'avg', 'cost/share', 'price'], 3, ['basis', 'last']) : 3;
   const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
-  const colCostBasis = hasHeader ? findCol(['cost basis', 'basis', 'invested'], 5) : 5;
+  const colCostBasis = hasHeader ? findCol(['invested', 'cost basis', 'basis'], 5) : 5;
   const colLastPrice = hasHeader ? findCol(['last price', 'current price'], 6) : 6;
   const colMarketVal = hasHeader ? findCol(['market value', 'value'], 7) : 7;
   const colTotalRet = hasHeader ? findCol(['total return', 'return', 'pnl'], 8, ['%']) : 8;

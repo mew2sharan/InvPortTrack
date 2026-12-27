@@ -106,7 +106,7 @@ export function AuthGateway({
               </h1>
 
               <p className="mt-5 max-w-lg text-base leading-relaxed text-slate-600 dark:text-slate-400">
-                Point Meridian to any spreadsheet in your Google Drive to log buy and sell executions, calculate cost basis and realized gains, stream live market trends, and trigger automated push notifications on sharp price moves.
+                Point Meridian to any spreadsheet in your Google Drive to log buy and sell executions, calculate invested capital and realized gains, stream live market trends, and trigger automated push notifications on sharp price moves.
               </p>
 
               {sessionExpired && (

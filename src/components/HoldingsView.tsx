@@ -426,7 +426,7 @@ export function HoldingsView({
                 {formatCurrency(combined.totalValue, combined.baseCurrency)}
               </div>
               <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                Basis: {formatCurrency(combined.totalCost, combined.baseCurrency)}
+                Invested: {formatCurrency(combined.totalCost, combined.baseCurrency)}
                 {combined.isMultiCurrency ? ` · FX → ${combined.baseCurrency}` : ''}
               </div>
             </div>
@@ -797,7 +797,7 @@ export function HoldingsView({
                 Open Stock Positions
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Weighted-average cost basis · Live market valuation · Performance heatmap
+                Weighted-average invested · Live market valuation · Performance heatmap
               </p>
             </div>
             <div className="relative">
