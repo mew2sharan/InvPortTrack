@@ -1,18 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Area,
-  AreaChart,
-  CartesianGrid,
   Cell,
   Pie,
   PieChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
-  XAxis,
-  YAxis,
 } from 'recharts';
-import { ArrowRight, Plus, TrendingUp } from 'lucide-react';
+import { ArrowRight, Plus, RefreshCw, TrendingUp } from 'lucide-react';
 import {
   ChartRange,
   DividendRecord,
@@ -32,7 +26,7 @@ import {
   inferSectorForTicker,
   inferCountryForTicker,
 } from '../utils/portfolioMath';
-import { Sparkline } from './Sparkline';
+import { StockTechnicalChart } from './StockTechnicalChart';
 
 const ALLOCATION_COLORS = [
   '#2563eb',
@@ -46,9 +40,11 @@ const ALLOCATION_COLORS = [
 ];
 
 const QUICK_RANGES: { id: ChartRange; label: string }[] = [
-  { id: '1mo', label: 'Last 30 Days' },
+  { id: '1mo', label: '1M' },
   { id: '3mo', label: '3M' },
+  { id: '6mo', label: '6M' },
   { id: '1y', label: '1Y' },
+  { id: '5y', label: '5Y' },
 ];
 
 interface OverviewSectionProps {
@@ -67,6 +63,7 @@ interface OverviewSectionProps {
 export function OverviewSection({
   summary,
   holdings,
+  trades,
   quotes,
   dividends = [],
   loadingSheet,
@@ -77,25 +74,28 @@ export function OverviewSection({
 }: OverviewSectionProps) {
   const defaultSymbol = holdings[0]?.ticker || '^GSPC';
   const [selectedSymbol, setSelectedSymbol] = useState<string>(defaultSymbol);
-  const [chartRange, setChartRange] = useState<ChartRange>('1mo');
+  const [chartRange, setChartRange] = useState<ChartRange>('3mo');
   const [chartData, setChartData] = useState<MarketChartData | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
+  const [chartRefreshTick, setChartRefreshTick] = useState(0);
+  const hasAutoSelectedRef = useRef(false);
 
-  // Sync selected symbol when portfolio first populates
+  // Sync selected symbol ONCE when portfolio first populates so user can click indexes freely
   useEffect(() => {
-    if (holdings.length > 0 && selectedSymbol === '^GSPC') {
+    if (!hasAutoSelectedRef.current && holdings.length > 0) {
+      hasAutoSelectedRef.current = true;
       setSelectedSymbol(holdings[0].ticker);
     }
-  }, [holdings, selectedSymbol]);
+  }, [holdings]);
 
   const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
+  const leadTicker = holdings[0]?.ticker || '^GSPC';
 
   useEffect(() => {
     let active = true;
     const loadVol = async () => {
-      const sym = holdings[0]?.ticker || '^GSPC';
       try {
-        const data = await fetchMarketChart(sym, '1y');
+        const data = await fetchMarketChart(leadTicker, '1y');
         if (active && data?.points?.length > 1) {
           const returns: number[] = [];
           for (let i = 1; i < data.points.length; i++) {
@@ -118,7 +118,7 @@ export function OverviewSection({
     return () => {
       active = false;
     };
-  }, [holdings]);
+  }, [leadTicker]);
 
   const monthlyDistribution = useMemo(() => {
     if (!dividends || dividends.length === 0 || holdings.length === 0) return 0;
@@ -149,7 +149,7 @@ export function OverviewSection({
     const load = async () => {
       setLoadingChart(true);
       try {
-        const data = await fetchMarketChart(selectedSymbol, chartRange);
+        const data = await fetchMarketChart(selectedSymbol, chartRange, chartRefreshTick > 0);
         if (active) setChartData(data);
       } catch {
         if (active) setChartData(null);
@@ -161,7 +161,16 @@ export function OverviewSection({
     return () => {
       active = false;
     };
-  }, [selectedSymbol, chartRange]);
+  }, [selectedSymbol, chartRange, chartRefreshTick]);
+
+  const selectedHolding = useMemo(
+    () => holdings.find((h) => h.ticker === selectedSymbol),
+    [holdings, selectedSymbol]
+  );
+  const selectedTrades = useMemo(
+    () => trades.filter((t) => t.ticker.toUpperCase() === selectedSymbol.toUpperCase()),
+    [trades, selectedSymbol]
+  );
 
   const allocationData = useMemo(() => {
     if (holdings.length === 0) return [];
@@ -265,10 +274,6 @@ export function OverviewSection({
     });
     return base;
   }, [holdings]);
-
-  const axisColor = darkMode ? '#64748b' : '#94a3b8';
-  const gridColor = darkMode ? '#1e293b' : '#e2e8f0';
-  const strokeColor = isChartPositive ? '#10b981' : '#f43f5e';
 
   return (
     <div className="space-y-6">
@@ -440,6 +445,16 @@ export function OverviewSection({
             </div>
             <button
               type="button"
+              onClick={() => setChartRefreshTick((t) => t + 1)}
+              disabled={loadingChart}
+              aria-label="Refresh chart"
+              title="Refresh chart data"
+              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingChart ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
               onClick={() => onInspectTicker(selectedSymbol)}
               className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
             >
@@ -483,70 +498,35 @@ export function OverviewSection({
           })}
         </div>
 
-        <div className="mt-4 h-[300px] w-full">
+        <div className="mt-1 w-full">
           {loadingChart && !chartData ? (
-            <div className="flex h-full items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-              Loading real-time market trend series...
+            <div className="mt-3 flex h-[280px] items-center justify-center rounded-md border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              Loading market trend series & technical indicators...
             </div>
           ) : chartData && chartData.points.length > 0 ? (
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="overviewTrendGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor={strokeColor} stopOpacity={0.22} />
-                    <stop offset="95%" stopColor={strokeColor} stopOpacity={0.0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
-                  tickLine={false}
-                  axisLine={false}
-                  minTickGap={34}
-                />
-                <YAxis
-                  domain={['auto', 'auto']}
-                  orientation="right"
-                  tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
-                  tickLine={false}
-                  axisLine={false}
-                  width={64}
-                  tickFormatter={(v: number | string) => `$${Number(v).toFixed(Number(v) >= 1000 ? 0 : 2)}`}
-                />
-                <ReferenceLine
-                  y={chartData.previousClose}
-                  stroke={axisColor}
-                  strokeDasharray="4 4"
-                  strokeOpacity={0.6}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: darkMode ? '#0f172a' : '#ffffff',
-                    borderColor: darkMode ? '#334155' : '#e2e8f0',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    fontFamily: 'IBM Plex Mono',
-                    color: darkMode ? '#f1f5f9' : '#0f172a',
-                  }}
-                  formatter={(val: any) => [formatCurrency(Number(val), chartData.currency), 'Close']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="close"
-                  stroke={strokeColor}
-                  strokeWidth={2}
-                  fill="url(#overviewTrendGrad)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+            <StockTechnicalChart
+              chartData={chartData}
+              trades={selectedTrades}
+              holding={selectedHolding}
+              darkMode={darkMode}
+              priceHeight={280}
+              showVolume={false}
+              showRsiPanel={false}
+              showMacdPanel={false}
+            />
           ) : (
-            <div className="flex h-full flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">
+            <div className="mt-3 flex h-[260px] flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">
               <TrendingUp className="h-6 w-6 text-slate-400" />
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                No historical candles returned for {selectedSymbol}.
+                No historical price data returned for {selectedSymbol}.
               </p>
+              <button
+                type="button"
+                onClick={() => setChartRefreshTick((t) => t + 1)}
+                className="mt-3 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Retry
+              </button>
             </div>
           )}
         </div>

@@ -97,6 +97,7 @@ export interface MarketChartData {
   latestMacdSignal: number | null;
   latestMacdHist: number | null;
   points: ChartPoint[];
+  isFallback?: boolean;
 }
 
 export interface TickerSearchResult {

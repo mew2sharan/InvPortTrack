@@ -30,6 +30,7 @@ interface StockTechnicalChartProps {
   priceHeight?: number;
   showVolume?: boolean;
   showRsiPanel?: boolean;
+  showMacdPanel?: boolean;
 }
 
 interface MappedTradeMarker {
@@ -51,6 +52,9 @@ interface EnrichedChartRow {
   sma50: number | null;
   sma200: number | null;
   rsi14: number | null;
+  macd: number | null;
+  macdSignal: number | null;
+  macdHist: number | null;
   tradesOnBar: Trade[];
 }
 
@@ -91,13 +95,14 @@ export function StockTechnicalChart({
   priceHeight = 320,
   showVolume = true,
   showRsiPanel = true,
+  showMacdPanel = false,
 }: StockTechnicalChartProps) {
   const [showSma50, setShowSma50] = useState(true);
   const [showSma200, setShowSma200] = useState(true);
   const [showAvgLine, setShowAvgLine] = useState(true);
   const [showTrades, setShowTrades] = useState(true);
   const [showRsi, setShowRsi] = useState(showRsiPanel);
-  const [showMacd, setShowMacd] = useState(false);
+  const [showMacd, setShowMacd] = useState(showMacdPanel);
 
   const currency = chartData.currency || holding?.currency || 'USD';
   const isPositive = chartData.change >= 0;
@@ -278,8 +283,8 @@ export function StockTechnicalChart({
             <span className="h-0.5 w-2.5 bg-indigo-500" />
             <span>MACD</span>
             <span className="tabular-nums font-semibold">
-              {chartData.points[chartData.points.length - 1]?.macd !== undefined && chartData.points[chartData.points.length - 1]?.macd !== null
-                ? chartData.points[chartData.points.length - 1]?.macd!.toFixed(2)
+              {chartData.latestMacd !== null && chartData.latestMacd !== undefined
+                ? chartData.latestMacd.toFixed(2)
                 : '—'}
             </span>
           </button>
@@ -419,6 +424,14 @@ export function StockTechnicalChart({
                           <span className="text-sky-600 dark:text-sky-400">RSI 14</span>
                           <span className="text-slate-800 dark:text-slate-200">
                             {row.rsi14.toFixed(1)}
+                          </span>
+                        </div>
+                      )}
+                      {showMacd && row.macd !== null && (
+                        <div className="flex justify-between gap-4 text-[11px]">
+                          <span className="text-indigo-600 dark:text-indigo-400">MACD / Sig</span>
+                          <span className="text-slate-800 dark:text-slate-200">
+                            {row.macd.toFixed(2)} / {row.macdSignal !== null ? row.macdSignal.toFixed(2) : '—'}
                           </span>
                         </div>
                       )}
@@ -570,9 +583,9 @@ export function StockTechnicalChart({
               MACD (12, 26, 9) · Moving Average Convergence Divergence
             </span>
             <span className="font-mono font-medium tabular-nums text-indigo-500">
-              {chartData.points[chartData.points.length - 1]?.macd !== undefined && chartData.points[chartData.points.length - 1]?.macd !== null
-                ? `MACD: ${chartData.points[chartData.points.length - 1]?.macd!.toFixed(2)} | Sig: ${chartData.points[chartData.points.length - 1]?.macdSignal?.toFixed(2) ?? '—'}`
-                : '—'}
+              {chartData.latestMacd !== null && chartData.latestMacd !== undefined
+                ? `MACD: ${chartData.latestMacd.toFixed(2)} | Sig: ${chartData.latestMacdSignal !== null && chartData.latestMacdSignal !== undefined ? chartData.latestMacdSignal.toFixed(2) : '—'} | Hist: ${chartData.latestMacdHist !== null && chartData.latestMacdHist !== undefined ? chartData.latestMacdHist.toFixed(2) : '—'}`
+                : 'Insufficient bars'}
             </span>
           </div>
           <div className="h-[104px] w-full">

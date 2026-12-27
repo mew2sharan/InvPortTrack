@@ -162,6 +162,8 @@ export default function App() {
   const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
   const [pollIntervalSec, setPollIntervalSec] = useState<number>(0);
   const [selectedTrendSymbol, setSelectedTrendSymbol] = useState<string>('^GSPC');
+  const [inspectToken, setInspectToken] = useState<number>(0);
+  const hasAutoSelectedTrendRef = useRef(false);
 
   // Automated Push Notifications & Price Alert state
   const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(() =>
@@ -396,12 +398,13 @@ export default function App() {
     [trades, quotes, avanzaClass, dividends]
   );
 
-  // Keep selectedTrendSymbol defaulted to top holding when portfolio loads
+  // Default selectedTrendSymbol to top holding ONCE when portfolio first loads
   useEffect(() => {
-    if (holdings.length > 0 && selectedTrendSymbol === '^GSPC') {
+    if (!hasAutoSelectedTrendRef.current && holdings.length > 0) {
+      hasAutoSelectedTrendRef.current = true;
       setSelectedTrendSymbol(holdings[0].ticker);
     }
-  }, [holdings, selectedTrendSymbol]);
+  }, [holdings]);
 
   // Gather all symbols to stream in real time
   const watchedSymbols = useMemo(() => {
@@ -1141,6 +1144,7 @@ export default function App() {
               onNavigate={setActiveNav}
               onInspectTicker={(sym) => {
                 setSelectedTrendSymbol(sym);
+                setInspectToken((n) => n + 1);
                 setActiveNav('trends');
               }}
               onOpenNewTrade={handleOpenNewTrade}
@@ -1153,6 +1157,7 @@ export default function App() {
               loading={loadingSheet}
               onInspectTicker={(sym) => {
                 setSelectedTrendSymbol(sym);
+                setInspectToken((n) => n + 1);
                 setActiveNav('trends');
               }}
               onOpenNewTrade={handleOpenNewTrade}
@@ -1166,6 +1171,7 @@ export default function App() {
           {activeNav === 'trends' && (
             <MarketTrendsView
               activeSymbol={selectedTrendSymbol}
+              inspectToken={inspectToken}
               onSelectSymbol={setSelectedTrendSymbol}
               holdings={holdings}
               trades={trades}
