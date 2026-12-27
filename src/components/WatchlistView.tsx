@@ -4,13 +4,16 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bell,
+  Check,
   ChevronDown,
   ChevronUp,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import {
   ChartRange,
@@ -45,6 +48,7 @@ interface WatchlistViewProps {
   onEnsureWatchlistTab?: () => void;
   onAddItem: (item: Omit<WatchlistItem, 'id' | 'addedAt'>) => void;
   onRemoveItem: (id: string) => void;
+  onUpdateItemNotes?: (id: string, notes: string) => Promise<void> | void;
   onInspectTicker: (symbol: string) => void;
   onTradeTicker: (symbol: string, assetType: WatchlistAssetType) => void;
   onCreateAlertForTicker: (symbol: string) => void;
@@ -58,6 +62,7 @@ type SortKey =
   | 'sma200'
   | 'rsi14'
   | 'pe'
+  | 'medianPe'
   | 'netDebt'
   | 'debtToEbitda';
 
@@ -145,6 +150,7 @@ export function WatchlistView({
   onEnsureWatchlistTab,
   onAddItem,
   onRemoveItem,
+  onUpdateItemNotes,
   onInspectTicker,
   onTradeTicker,
   onCreateAlertForTicker,
@@ -169,6 +175,11 @@ export function WatchlistView({
   const [chartRange, setChartRange] = useState<ChartRange>('6mo');
   const [chartData, setChartData] = useState<MarketChartData | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
+
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
+  const [expandedDrafts, setExpandedDrafts] = useState<Record<string, string>>({});
 
   const reqIdRef = useRef(0);
   const symbolsKey = useMemo(
@@ -339,6 +350,37 @@ export function WatchlistView({
     });
   };
 
+  const handleStartInlineNoteEdit = (item: WatchlistItem) => {
+    setEditingNoteId(item.id);
+    setNoteDraft(item.notes || '');
+  };
+
+  const handleCancelInlineNoteEdit = () => {
+    setEditingNoteId(null);
+    setNoteDraft('');
+  };
+
+  const handleSaveNote = async (itemId: string, value: string, closeInline = false) => {
+    if (!onUpdateItemNotes) return;
+    setSavingNoteId(itemId);
+    try {
+      await onUpdateItemNotes(itemId, value);
+      if (closeInline) {
+        setEditingNoteId(null);
+        setNoteDraft('');
+      }
+      setExpandedDrafts((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+    } catch {
+      // Keep editor open with draft intact if save fails
+    } finally {
+      setSavingNoteId((curr) => (curr === itemId ? null : curr));
+    }
+  };
+
   const handleSort = (nextKey: SortKey) => {
     if (sortKey === nextKey) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -371,7 +413,8 @@ export function WatchlistView({
         return (
           item.ticker.toLowerCase().includes(q) ||
           displayName.toLowerCase().includes(q) ||
-          (item.exchange || '').toLowerCase().includes(q)
+          (item.exchange || '').toLowerCase().includes(q) ||
+          (item.notes || '').toLowerCase().includes(q)
         );
       });
 
@@ -389,6 +432,7 @@ export function WatchlistView({
         if (sortKey === 'sma200') return m.sma200;
         if (sortKey === 'rsi14') return m.rsi14;
         if (sortKey === 'pe') return m.pe;
+        if (sortKey === 'medianPe') return m.medianPe ?? m.avgPe;
         if (sortKey === 'netDebt') return m.netDebt;
         if (sortKey === 'debtToEbitda') return m.debtToEbitda;
         return null;
@@ -734,6 +778,11 @@ export function WatchlistView({
                       P/E {renderSortIcon('pe')}
                     </button>
                   </th>
+                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                    <button type="button" onClick={() => handleSort('medianPe')} className="hover:text-slate-900 dark:hover:text-white">
+                      Med / Avg P/E {renderSortIcon('medianPe')}
+                    </button>
+                  </th>
                   <th className="px-3 py-3 text-right font-medium">
                     <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
                       Net Debt {renderSortIcon('netDebt')}
@@ -744,6 +793,7 @@ export function WatchlistView({
                       Debt/EBITDA {renderSortIcon('debtToEbitda')}
                     </button>
                   </th>
+                  <th className="px-3 py-3 text-left font-medium">Remarks</th>
                   <th className="px-5 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -761,6 +811,21 @@ export function WatchlistView({
                     m && (m.trailingPE !== null || m.forwardPE !== null)
                       ? `Trailing P/E: ${m.trailingPE ?? 'N/A'} · Forward P/E: ${m.forwardPE ?? 'N/A'}`
                       : 'P/E ratio unavailable';
+                  const histPeRef = m?.medianPe ?? m?.avgPe ?? null;
+                  const histPeTitle =
+                    m && (m.medianPe !== null || m.avgPe !== null)
+                      ? [
+                          `Median P/E: ${m.medianPe !== null ? m.medianPe.toFixed(2) : 'N/A'}`,
+                          `Avg P/E: ${m.avgPe !== null ? m.avgPe.toFixed(2) : 'N/A'}`,
+                          m.peHistory && m.peHistory.length > 0
+                            ? `Annual: ${m.peHistory.map((h) => `${h.year}: ${h.pe.toFixed(1)}`).join(' · ')}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join('\n')
+                      : 'Historical multi-year P/E unavailable (typical for ETFs, mutual funds, or incomplete annual earnings)';
+                  const isEditingNote = editingNoteId === item.id;
+                  const isSavingNote = savingNoteId === item.id;
                   const netDebtTitle =
                     m && m.totalDebt !== null && m.totalCash !== null
                       ? `Total Debt: ${formatCompactMoney(m.totalDebt, finCurrency)} · Cash: ${formatCompactMoney(m.totalCash, finCurrency)} · Net Debt: ${formatCompactMoney(m.netDebt, finCurrency)}`
@@ -908,6 +973,36 @@ export function WatchlistView({
                         </td>
 
                         <td
+                          className="px-3 py-3 text-right font-mono tabular-nums"
+                          title={histPeTitle}
+                        >
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : histPeRef !== null ? (
+                            <>
+                              <div
+                                className={`text-xs ${
+                                  m?.pe !== null && m?.pe !== undefined && m.pe > 0 && m.pe < histPeRef * 0.9
+                                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                    : m?.pe !== null && m?.pe !== undefined && m.pe > histPeRef * 1.15
+                                      ? 'font-medium text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {histPeRef.toFixed(1)}
+                              </div>
+                              {m?.medianPe !== null && m?.medianPe !== undefined && m?.avgPe !== null && m?.avgPe !== undefined && (
+                                <div className="text-[10px] text-slate-400">
+                                  Avg {m.avgPe.toFixed(1)}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td
                           className="px-3 py-3 text-right font-mono text-xs tabular-nums"
                           title={netDebtTitle}
                         >
@@ -948,6 +1043,64 @@ export function WatchlistView({
                             </span>
                           ) : (
                             <span className="text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 max-w-[200px]">
+                          {isEditingNote ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={noteDraft}
+                                disabled={isSavingNote}
+                                onChange={(e) => setNoteDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveNote(item.id, noteDraft, true);
+                                  } else if (e.key === 'Escape') {
+                                    handleCancelInlineNoteEdit();
+                                  }
+                                }}
+                                placeholder="Add remark..."
+                                className="w-36 rounded border border-blue-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingNote}
+                                onClick={() => void handleSaveNote(item.id, noteDraft, true)}
+                                aria-label="Save remark"
+                                title="Save remark"
+                                className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingNote}
+                                onClick={handleCancelInlineNoteEdit}
+                                aria-label="Cancel remark edit"
+                                title="Cancel"
+                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleStartInlineNoteEdit(item)}
+                              title={item.notes || 'Click to add a remark'}
+                              className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                            >
+                              {item.notes ? (
+                                <span className="truncate">{item.notes}</span>
+                              ) : (
+                                <span className="text-slate-400 italic">Add remark</span>
+                              )}
+                              <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/note:opacity-70" />
+                            </button>
                           )}
                         </td>
 
@@ -999,7 +1152,7 @@ export function WatchlistView({
                       {isExpanded && (
                         <tr>
                           <td
-                            colSpan={9}
+                            colSpan={11}
                             className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
                           >
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -1007,6 +1160,12 @@ export function WatchlistView({
                                 <span className="font-semibold text-slate-900 dark:text-white">
                                   {displayName} ({sym})
                                 </span>
+                                {m && m.medianPe !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    Med P/E: {m.medianPe.toFixed(2)}
+                                    {m.avgPe !== null ? ` · Avg: ${m.avgPe.toFixed(2)}` : ''}
+                                  </span>
+                                )}
                                 {m && m.totalDebt !== null && (
                                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                     Total Debt: {formatCompactMoney(m.totalDebt, finCurrency)}
@@ -1046,6 +1205,19 @@ export function WatchlistView({
                               </div>
                             </div>
 
+                            {m?.peHistory && m.peHistory.length > 0 && (
+                              <div className="mb-3 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
+                                  Annual P/E history:
+                                </span>
+                                {m.peHistory.map((h) => (
+                                  <span key={h.year}>
+                                    {h.year}: <span className="text-slate-800 dark:text-slate-200">{h.pe.toFixed(1)}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
                             {loadingChart ? (
                               <div className="h-[260px] animate-pulse rounded-md bg-slate-200/60 dark:bg-slate-900" />
                             ) : chartData && chartData.points.length > 0 ? (
@@ -1063,6 +1235,62 @@ export function WatchlistView({
                                 Historical chart data unavailable for {sym}.
                               </div>
                             )}
+
+                            <div className="mt-4 flex flex-col gap-2 border-t border-slate-200 pt-3 sm:flex-row sm:items-center dark:border-slate-800">
+                              <label
+                                htmlFor={`watchlist-note-${item.id}`}
+                                className="shrink-0 text-xs font-medium text-slate-600 dark:text-slate-300"
+                              >
+                                Remarks
+                              </label>
+                              <input
+                                id={`watchlist-note-${item.id}`}
+                                type="text"
+                                value={
+                                  expandedDrafts[item.id] !== undefined
+                                    ? expandedDrafts[item.id]
+                                    : item.notes || ''
+                                }
+                                onChange={(e) =>
+                                  setExpandedDrafts((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const val =
+                                      expandedDrafts[item.id] !== undefined
+                                        ? expandedDrafts[item.id]
+                                        : item.notes || '';
+                                    void handleSaveNote(item.id, val, false);
+                                  }
+                                }}
+                                placeholder="Add thesis, target buy price, valuation notes..."
+                                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  savingNoteId === item.id ||
+                                  (expandedDrafts[item.id] === undefined && !isSavingNote) ||
+                                  expandedDrafts[item.id] === (item.notes || '')
+                                }
+                                onClick={() =>
+                                  void handleSaveNote(
+                                    item.id,
+                                    expandedDrafts[item.id] !== undefined
+                                      ? expandedDrafts[item.id]
+                                      : item.notes || '',
+                                    false
+                                  )
+                                }
+                                className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {savingNoteId === item.id ? 'Saving...' : 'Save Remark'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )}

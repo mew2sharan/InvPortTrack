@@ -63,6 +63,7 @@ import {
   readWatchlistFromSheet,
   updateFundInSheet,
   updateTradeInSheet,
+  updateWatchlistItemInSheet,
 } from './services/googleSheets';
 import { fetchMarketQuotes, searchMarketTickers } from './services/marketApi';
 import {
@@ -1914,6 +1915,87 @@ export default function App() {
                 setWatchlistItems((prev) => prev.filter((w) => w.id !== id));
                 if (removed) {
                   pushToast('Removed from Watchlist', `${removed.name} (${removed.ticker}) removed.`, 'info');
+                }
+              }}
+              onUpdateItemNotes={async (id, notes) => {
+                const trimmed = notes.trim();
+                if (accessToken && connectedSheet) {
+                  const target = sheetWatchlist.find((w) => w.id === id);
+                  if (!target) return;
+                  try {
+                    const ensured = await ensureWatchlistTab(
+                      accessToken,
+                      connectedSheet.spreadsheetId,
+                      connectedSheet.tabs
+                    );
+                    if (!target.rowIndex) {
+                      const existingRes = await readWatchlistFromSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tabs
+                      );
+                      const matched = existingRes.items.find(
+                        (w) => w.ticker.toUpperCase() === target.ticker.toUpperCase()
+                      );
+                      if (!matched?.rowIndex) {
+                        throw new Error(`Could not locate ${target.ticker} in "${ensured.tab.title}".`);
+                      }
+                      const updatedItem: WatchlistItem = { ...matched, notes: trimmed };
+                      await updateWatchlistItemInSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tab.title,
+                        updatedItem
+                      );
+                      setSheetWatchlist((prev) =>
+                        prev.map((w) => (w.id === id ? updatedItem : w))
+                      );
+                    } else {
+                      const updatedItem: WatchlistItem = { ...target, notes: trimmed };
+                      await updateWatchlistItemInSheet(
+                        accessToken,
+                        connectedSheet.spreadsheetId,
+                        ensured.tab.title,
+                        updatedItem
+                      );
+                      setSheetWatchlist((prev) =>
+                        prev.map((w) => (w.id === id ? updatedItem : w))
+                      );
+                    }
+                    setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
+                    setWatchlistTab(ensured.tab);
+                    pushToast(
+                      'Remark Saved',
+                      trimmed
+                        ? `Updated comment for ${target.ticker} in "${ensured.tab.title}".`
+                        : `Cleared comment for ${target.ticker}.`,
+                      'info'
+                    );
+                  } catch (err: any) {
+                    if (err?.name === 'AuthExpiredError') {
+                      handleAuthExpired();
+                      return;
+                    }
+                    const msg = err?.message || 'Failed to save remark to Google Sheet.';
+                    setSheetError(msg);
+                    pushToast('Save Remark Failed', msg, 'loss');
+                    throw err;
+                  }
+                  return;
+                }
+
+                const target = watchlistItems.find((w) => w.id === id);
+                setWatchlistItems((prev) =>
+                  prev.map((w) => (w.id === id ? { ...w, notes: trimmed } : w))
+                );
+                if (target) {
+                  pushToast(
+                    'Remark Saved',
+                    trimmed
+                      ? `Updated comment for ${target.ticker} locally.`
+                      : `Cleared comment for ${target.ticker}.`,
+                    'info'
+                  );
                 }
               }}
               onInspectTicker={(sym) => {

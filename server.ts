@@ -599,6 +599,8 @@ interface YahooFundamentals {
   debtToEbitda: number | null;
   netDebtToEbitda: number | null;
   financialCurrency: string | null;
+  sharesOutstanding: number | null;
+  annualNetIncome: Array<{ endDate: string; netIncome: number }>;
 }
 
 const fundamentalsCache = new Map<string, { data: YahooFundamentals; expiresAt: number }>();
@@ -615,6 +617,8 @@ const EMPTY_FUNDAMENTALS: YahooFundamentals = {
   debtToEbitda: null,
   netDebtToEbitda: null,
   financialCurrency: null,
+  sharesOutstanding: null,
+  annualNetIncome: [],
 };
 
 function toFiniteNumber(raw: unknown): number | null {
@@ -644,7 +648,7 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
     try {
       const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
         symbol
-      )}?modules=financialData,summaryDetail,defaultKeyStatistics&crumb=${encodeURIComponent(
+      )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory&crumb=${encodeURIComponent(
         auth.crumb
       )}`;
       const res = await fetch(url, {
@@ -664,6 +668,10 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
 
       const fin = result.financialData || {};
       const detail = result.summaryDetail || {};
+      const stats = result.defaultKeyStatistics || {};
+      const incomeStatements = Array.isArray(result.incomeStatementHistory?.incomeStatementHistory)
+        ? result.incomeStatementHistory.incomeStatementHistory
+        : [];
 
       const trailingPERaw = toFiniteNumber(detail.trailingPE);
       const forwardPERaw = toFiniteNumber(detail.forwardPE);
@@ -672,10 +680,21 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
       const totalDebt = toFiniteNumber(fin.totalDebt);
       const totalCash = toFiniteNumber(fin.totalCash);
       const ebitda = toFiniteNumber(fin.ebitda);
+      const sharesOutstanding =
+        toFiniteNumber(stats.impliedSharesOutstanding) ?? toFiniteNumber(stats.sharesOutstanding);
       const financialCurrency =
         typeof fin.financialCurrency === 'string' && fin.financialCurrency.trim()
           ? normalizeCurrency(fin.financialCurrency)
           : null;
+
+      const annualNetIncome: Array<{ endDate: string; netIncome: number }> = incomeStatements
+        .map((stmt: any) => {
+          const endDate = typeof stmt?.endDate?.fmt === 'string' ? stmt.endDate.fmt : '';
+          const netIncome = toFiniteNumber(stmt?.netIncome);
+          return endDate && netIncome !== null ? { endDate, netIncome } : null;
+        })
+        .filter((x: any): x is { endDate: string; netIncome: number } => Boolean(x))
+        .sort((a: { endDate: string }, b: { endDate: string }) => a.endDate.localeCompare(b.endDate));
 
       const netDebt =
         totalDebt !== null && totalCash !== null ? Number((totalDebt - totalCash).toFixed(0)) : null;
@@ -700,6 +719,8 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
         debtToEbitda,
         netDebtToEbitda,
         financialCurrency,
+        sharesOutstanding,
+        annualNetIncome,
       };
 
       fundamentalsCache.set(symbol, { data, expiresAt: now + 5 * 60 * 1000 });
@@ -856,10 +877,11 @@ async function createServer() {
 
     const settled = await Promise.all(
       uniqueSymbols.map(async (sym) => {
-        const [quote, fund, chart] = await Promise.all([
+        const [quote, fund, chart, chart5y] = await Promise.all([
           fetchYahooQuote(sym, fresh),
           fetchYahooFundamentals(sym, fresh),
           fetchYahooChart(sym, '1y'),
+          fetchYahooChart(sym, '5y'),
         ]);
 
         if (!quote && !chart) return null;
@@ -870,6 +892,67 @@ async function createServer() {
           const peFallback = await fetchYahooFundamentalPe(sym, fresh);
           trailingPE = peFallback.trailingPE;
           forwardPE = peFallback.forwardPE;
+        }
+
+        const currency = normalizeCurrency(
+          quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD')
+        );
+
+        // Compute real historical annual P/E series from incomeStatementHistory & 5y price bars
+        const peHistory: Array<{ year: string; pe: number }> = [];
+        if (
+          fund.annualNetIncome.length > 0 &&
+          fund.sharesOutstanding &&
+          fund.sharesOutstanding > 0 &&
+          chart5y?.points &&
+          chart5y.points.length > 0
+        ) {
+          let fxFactor = 1;
+          if (fund.financialCurrency && fund.financialCurrency !== currency) {
+            const [finToSek, tradeToSek] = await Promise.all([
+              fetchRateToSek(fund.financialCurrency),
+              fetchRateToSek(currency),
+            ]);
+            if (finToSek && tradeToSek && tradeToSek > 0) {
+              fxFactor = finToSek / tradeToSek;
+            }
+          }
+
+          for (const stmt of fund.annualNetIncome) {
+            if (!(stmt.netIncome > 0)) continue;
+            const targetTs = Date.parse(`${stmt.endDate}T00:00:00Z`);
+            if (!Number.isFinite(targetTs)) continue;
+
+            // Find closest trading close in the 5y chart within 40 days
+            let bestPoint = null;
+            let bestDiff = Infinity;
+            for (const p of chart5y.points) {
+              const diff = Math.abs(p.timestamp - targetTs);
+              if (diff < bestDiff) {
+                bestDiff = diff;
+                bestPoint = p;
+              }
+            }
+            if (!bestPoint || bestDiff > 40 * 24 * 3600 * 1000) continue;
+
+            const epsInTradeCur = (stmt.netIncome * fxFactor) / fund.sharesOutstanding;
+            if (!(epsInTradeCur > 0)) continue;
+            const yearPe = bestPoint.close / epsInTradeCur;
+            if (Number.isFinite(yearPe) && yearPe > 0 && yearPe <= 300) {
+              peHistory.push({ year: stmt.endDate.slice(0, 4), pe: Number(yearPe.toFixed(2)) });
+            }
+          }
+        }
+
+        let avgPe: number | null = null;
+        let medianPe: number | null = null;
+        if (peHistory.length >= 2) {
+          const vals = peHistory.map((p) => p.pe).sort((a, b) => a - b);
+          avgPe = Number((vals.reduce((acc, v) => acc + v, 0) / vals.length).toFixed(2));
+          const mid = Math.floor(vals.length / 2);
+          medianPe = Number(
+            (vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2).toFixed(2)
+          );
         }
 
         const price = quote?.price ?? chart?.price ?? 0;
@@ -886,7 +969,7 @@ async function createServer() {
         return {
           symbol: sym,
           name: quote?.name || chart?.name || sym,
-          currency: normalizeCurrency(quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD')),
+          currency,
           exchange: quote?.exchange || chart?.exchange || '',
           price,
           previousClose,
@@ -898,6 +981,9 @@ async function createServer() {
           pe: trailingPE ?? forwardPE ?? null,
           trailingPE,
           forwardPE,
+          avgPe,
+          medianPe,
+          peHistory,
           netDebt: fund.netDebt,
           totalDebt: fund.totalDebt,
           totalCash: fund.totalCash,

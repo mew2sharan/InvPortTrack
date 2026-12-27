@@ -352,6 +352,9 @@ export interface WatchlistMetrics {
   pe: number | null;
   trailingPE: number | null;
   forwardPE: number | null;
+  avgPe: number | null;
+  medianPe: number | null;
+  peHistory: Array<{ year: string; pe: number }>;
   netDebt: number | null;
   totalDebt: number | null;
   totalCash: number | null;

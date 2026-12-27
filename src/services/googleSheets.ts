@@ -1755,6 +1755,29 @@ export async function appendWatchlistItemsBatchToSheet(
   );
 }
 
+export async function updateWatchlistItemInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  item: WatchlistItem
+): Promise<void> {
+  if (!item.rowIndex || item.rowIndex < 2) return;
+  const lastCol = colIndexToLetter(WATCHLIST_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A${item.rowIndex}:${lastCol}${item.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [buildWatchlistRowValues(item)],
+      }),
+    }
+  );
+}
+
 export async function deleteWatchlistItemFromSheet(
   accessToken: string,
   spreadsheetId: string,
