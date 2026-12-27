@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   ChartRange,
+  Holding,
   MarketChartData,
   TickerSearchResult,
   Trade,
@@ -40,6 +41,7 @@ import { StockTechnicalChart } from './StockTechnicalChart';
 interface WatchlistViewProps {
   items: WatchlistItem[];
   trades: Trade[];
+  holdings?: Holding[];
   darkMode: boolean;
   connectedSheetTitle?: string | null;
   hasWatchlistTab?: boolean;
@@ -149,6 +151,7 @@ function formatTime(ts: number): string {
 export function WatchlistView({
   items,
   trades,
+  holdings = [],
   darkMode,
   connectedSheetTitle,
   hasWatchlistTab,
@@ -989,7 +992,22 @@ export function WatchlistView({
                         <td className="px-5 py-3">
                           <button
                             type="button"
-                            onClick={() => setExpandedTicker(isExpanded ? null : sym)}
+                            onClick={() => {
+                              if (isExpanded) {
+                                setExpandedTicker(null);
+                                return;
+                              }
+                              const symTrades = trades.filter((t) => t.ticker.toUpperCase() === sym);
+                              if (symTrades.length > 0) {
+                                const earliest = symTrades.map((t) => t.date).filter(Boolean).sort()[0];
+                                if (earliest) {
+                                  const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
+                                  if (ageDays > 365) setChartRange('5y');
+                                  else if (ageDays > 180) setChartRange('1y');
+                                }
+                              }
+                              setExpandedTicker(sym);
+                            }}
                             className="flex items-center gap-2 text-left group"
                           >
                             <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
@@ -1546,11 +1564,13 @@ export function WatchlistView({
                               <StockTechnicalChart
                                 chartData={chartData}
                                 trades={trades.filter((t) => t.ticker.toUpperCase() === sym)}
+                                holding={holdings.find((h) => h.ticker.toUpperCase() === sym)}
                                 darkMode={darkMode}
                                 priceHeight={240}
                                 showVolume={false}
                                 showRsiPanel
                                 showMacdPanel={false}
+                                onRequestRange={setChartRange}
                               />
                             ) : (
                               <div className="rounded-md border border-slate-200 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">

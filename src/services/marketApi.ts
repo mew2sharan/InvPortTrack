@@ -328,8 +328,9 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
   const snapshot = await loadSnapshotIndex();
   const fallbackRates: Record<string, number> = {
     SEK: 1,
-    USD: 10.85,
-    EUR: 11.50,
+    USD: 10.50,
+    EUR: 11.23,
+    INR: 0.113,
     GBP: 13.80,
     NOK: 0.98,
     DKK: 1.54,
@@ -338,7 +339,7 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
   };
   const result: Record<string, number> = { SEK: 1 };
   unique.forEach((c) => {
-    result[c] = snapshot?.fxToSek?.[c] || fallbackRates[c] || 10.85;
+    result[c] = snapshot?.fxToSek?.[c] || fallbackRates[c] || 10.50;
   });
   return result;
 }

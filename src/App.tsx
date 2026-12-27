@@ -26,7 +26,9 @@ import {
   ConfirmDialogState,
   ConnectedSheet,
   DividendRecord,
+  FundHolding,
   FundRecord,
+  Holding,
   MarketQuote,
   NavSection,
   PriceAlertRule,
@@ -606,6 +608,55 @@ export default function App() {
     () => computeFundPortfolio(etfs, quotes, { SEK: 1 }),
     [etfs, quotes]
   );
+
+  // Unified trades & holdings (Stocks + Mutual Funds + ETFs) so chart markers work for every asset class
+  const allTradesForCharts = useMemo<Trade[]>(() => {
+    const mapFund = (r: FundRecord): Trade => ({
+      rowIndex: r.rowIndex,
+      date: r.date,
+      ticker: r.ticker,
+      stockName: r.name,
+      type: r.type,
+      shares: r.units,
+      price: r.price,
+      currency: r.currency,
+      fees: r.fees,
+      notes: r.notes,
+    });
+    return [...trades, ...mutualFunds.map(mapFund), ...etfs.map(mapFund)];
+  }, [trades, mutualFunds, etfs]);
+
+  const allHoldingsForCharts = useMemo<Holding[]>(() => {
+    const mapFundHolding = (h: FundHolding): Holding => ({
+      ticker: h.ticker,
+      name: h.name,
+      exchange: h.exchange,
+      currency: h.currency,
+      shares: h.units,
+      avgCost: h.avgCost,
+      costBasis: h.costBasis,
+      currentPrice: h.currentPrice,
+      previousClose: h.previousClose,
+      marketValue: h.marketValue,
+      dayChange: h.dayChange,
+      dayChangePercent: h.dayChangePercent,
+      totalReturn: h.totalReturn,
+      totalReturnPercent: h.totalReturnPercent,
+      dividendsReceived: 0,
+      dividendYieldOnCost: 0,
+      totalReturnWithDividends: h.totalReturn,
+      totalReturnWithDividendsPercent: h.totalReturnPercent,
+      realizedPnl: h.realizedPnl,
+      weight: h.weight,
+      sparkline: h.sparkline,
+      hasLiveQuote: h.hasLiveQuote,
+    });
+    return [
+      ...holdings,
+      ...mutualFundHoldings.map(mapFundHolding),
+      ...etfHoldings.map(mapFundHolding),
+    ];
+  }, [holdings, mutualFundHoldings, etfHoldings]);
 
   // Combined summary accounting for Stocks + Mutual Funds + ETFs so Overview reflects total wealth
   const combinedSummary = useMemo(() => {
@@ -1648,7 +1699,7 @@ export default function App() {
             <OverviewSection
               summary={combinedSummary}
               holdings={holdings}
-              trades={trades}
+              trades={allTradesForCharts}
               quotes={quotes}
               dividends={dividends}
               loadingSheet={loadingSheet}
@@ -1701,7 +1752,8 @@ export default function App() {
           {activeNav === 'watchlist' && (
             <WatchlistView
               items={connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems}
-              trades={trades}
+              trades={allTradesForCharts}
+              holdings={allHoldingsForCharts}
               darkMode={darkMode}
               connectedSheetTitle={connectedSheet?.title || null}
               hasWatchlistTab={Boolean(watchlistTab)}
@@ -2038,8 +2090,8 @@ export default function App() {
               activeSymbol={selectedTrendSymbol}
               inspectToken={inspectToken}
               onSelectSymbol={setSelectedTrendSymbol}
-              holdings={holdings}
-              trades={trades}
+              holdings={allHoldingsForCharts}
+              trades={allTradesForCharts}
               quotes={quotes}
               darkMode={darkMode}
               onOpenNewTrade={handleOpenNewTrade}

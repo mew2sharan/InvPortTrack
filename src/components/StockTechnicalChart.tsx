@@ -14,7 +14,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Holding, MarketChartData, Trade } from '../types/portfolio';
+import { ChartRange, Holding, MarketChartData, Trade } from '../types/portfolio';
 import {
   formatAxisCurrency,
   formatCompactVolume,
@@ -31,6 +31,7 @@ interface StockTechnicalChartProps {
   showVolume?: boolean;
   showRsiPanel?: boolean;
   showMacdPanel?: boolean;
+  onRequestRange?: (range: ChartRange) => void;
 }
 
 interface MappedTradeMarker {
@@ -38,6 +39,24 @@ interface MappedTradeMarker {
   barDate: string;
   barIsoDate: string;
   yValue: number;
+}
+
+interface TradeDateLine {
+  barIsoDate: string;
+  displayLabel: string;
+  stroke: string;
+}
+
+function formatIsoAxisTick(iso: string, range: ChartRange): string {
+  if (!iso || typeof iso !== 'string') return '';
+  const ts = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(ts)) return iso;
+  return new Date(ts).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(range === '5y' ? { year: '2-digit' } : {}),
+    timeZone: 'UTC',
+  });
 }
 
 interface EnrichedChartRow {
@@ -96,6 +115,7 @@ export function StockTechnicalChart({
   showVolume = true,
   showRsiPanel = true,
   showMacdPanel = false,
+  onRequestRange,
 }: StockTechnicalChartProps) {
   const [showSma50, setShowSma50] = useState(true);
   const [showSma200, setShowSma200] = useState(true);
@@ -112,52 +132,97 @@ export function StockTechnicalChart({
   const avgColor = darkMode ? '#60a5fa' : '#2563eb';
   const syncId = `meridian-chart-${chartData.symbol}`;
 
-  // Map ticker buy/sell trades onto matching chart bars
-  const { enrichedRows, mappedMarkers, outOfRangeTradesCount } = useMemo(() => {
-    const pts = chartData.points || [];
-    const tradesByBarIndex = new Map<number, Trade[]>();
-    const markers: MappedTradeMarker[] = [];
-    let outCount = 0;
+  // Map ticker buy/sell trades onto matching chart bars + deduplicated vertical date lines
+  const { enrichedRows, mappedMarkers, dateLines, outOfRangeTradesCount, recommendedRange } =
+    useMemo(() => {
+      const pts = chartData.points || [];
+      const tradesByBarIndex = new Map<number, Trade[]>();
+      const markers: MappedTradeMarker[] = [];
+      const linesByIso = new Map<string, Trade[]>();
+      let outCount = 0;
+      let earliestTradeIso = '';
 
-    if (pts.length > 0 && trades.length > 0) {
-      const minIso = pts[0].isoDate;
-      const maxIso = pts[pts.length - 1].isoDate;
-
-      for (const t of trades) {
-        if (t.date < minIso || t.date > maxIso) {
-          outCount += 1;
-          continue;
-        }
-        // Find exact isoDate match or earliest bar on/after trade date
-        let matchedIdx = pts.findIndex((p) => p.isoDate === t.date);
-        if (matchedIdx === -1) {
-          matchedIdx = pts.findIndex((p) => p.isoDate >= t.date);
-        }
-        if (matchedIdx === -1) {
-          matchedIdx = pts.length - 1;
-        }
-
-        const bar = pts[matchedIdx];
-        const arr = tradesByBarIndex.get(matchedIdx) || [];
-        arr.push(t);
-        tradesByBarIndex.set(matchedIdx, arr);
-
-        markers.push({
-          trade: t,
-          barDate: bar.date,
-          barIsoDate: bar.isoDate,
-          yValue: t.price > 0 ? t.price : bar.close,
-        });
+      if (trades.length > 0) {
+        const sortedDates = trades
+          .map((t) => t.date)
+          .filter(Boolean)
+          .sort();
+        earliestTradeIso = sortedDates[0] || '';
       }
-    }
 
-    const rows: EnrichedChartRow[] = pts.map((p, idx) => ({
-      ...p,
-      tradesOnBar: tradesByBarIndex.get(idx) || [],
-    }));
+      if (pts.length > 0 && trades.length > 0) {
+        const minIso = pts[0].isoDate;
+        const maxIso = pts[pts.length - 1].isoDate;
 
-    return { enrichedRows: rows, mappedMarkers: markers, outOfRangeTradesCount: outCount };
-  }, [chartData.points, trades]);
+        for (const t of trades) {
+          if (t.date < minIso || t.date > maxIso) {
+            outCount += 1;
+            continue;
+          }
+          // Find exact isoDate match or earliest bar on/after trade date
+          let matchedIdx = pts.findIndex((p) => p.isoDate === t.date);
+          if (matchedIdx === -1) {
+            matchedIdx = pts.findIndex((p) => p.isoDate >= t.date);
+          }
+          if (matchedIdx === -1) {
+            matchedIdx = pts.length - 1;
+          }
+
+          const bar = pts[matchedIdx];
+          const arr = tradesByBarIndex.get(matchedIdx) || [];
+          arr.push(t);
+          tradesByBarIndex.set(matchedIdx, arr);
+
+          const ratio = bar.close > 0 && t.price > 0 ? t.price / bar.close : 1;
+          const yValue = t.price > 0 && ratio > 0.2 && ratio < 5 ? t.price : bar.close;
+
+          markers.push({
+            trade: t,
+            barDate: bar.date,
+            barIsoDate: bar.isoDate,
+            yValue,
+          });
+
+          const existingForIso = linesByIso.get(bar.isoDate) || [];
+          existingForIso.push(t);
+          linesByIso.set(bar.isoDate, existingForIso);
+        }
+      }
+
+      const lines: TradeDateLine[] = Array.from(linesByIso.entries()).map(([barIsoDate, list]) => {
+        const hasBuy = list.some((x) => x.type === 'BUY');
+        const hasSell = list.some((x) => x.type === 'SELL');
+        const prefix = hasBuy && hasSell ? 'B/S' : hasBuy ? 'BUY' : 'SELL';
+        const stroke = hasBuy && hasSell ? '#f59e0b' : hasBuy ? '#10b981' : '#f43f5e';
+        const exactDate = list.length === 1 ? list[0].date : barIsoDate;
+        return {
+          barIsoDate,
+          displayLabel: `${prefix} ${exactDate}`,
+          stroke,
+        };
+      });
+
+      let suggested: ChartRange | null = null;
+      if (outCount > 0 && earliestTradeIso) {
+        const ageDays = (Date.now() - Date.parse(`${earliestTradeIso}T00:00:00Z`)) / 86_400_000;
+        if (ageDays <= 180) suggested = '6mo';
+        else if (ageDays <= 365) suggested = '1y';
+        else suggested = '5y';
+      }
+
+      const rows: EnrichedChartRow[] = pts.map((p, idx) => ({
+        ...p,
+        tradesOnBar: tradesByBarIndex.get(idx) || [],
+      }));
+
+      return {
+        enrichedRows: rows,
+        mappedMarkers: markers,
+        dateLines: lines,
+        outOfRangeTradesCount: outCount,
+        recommendedRange: suggested,
+      };
+    }, [chartData.points, trades]);
 
   // Compute Y-axis domain so price, SMA50, SMA200, avgCost dotted line, and Buy/Sell dots all stay comfortably visible
   const yDomain = useMemo<[number, number] | ['auto', 'auto']>(() => {
@@ -179,8 +244,11 @@ export function StockTechnicalChart({
     }
 
     if (showAvgLine && holding && holding.avgCost > 0) {
-      if (holding.avgCost < min) min = holding.avgCost;
-      if (holding.avgCost > max) max = holding.avgCost;
+      const avgRatio = chartData.price > 0 ? holding.avgCost / chartData.price : 1;
+      if (avgRatio > 0.15 && avgRatio < 6) {
+        if (holding.avgCost < min) min = holding.avgCost;
+        if (holding.avgCost > max) max = holding.avgCost;
+      }
     }
 
     if (showTrades) {
@@ -193,7 +261,7 @@ export function StockTechnicalChart({
     if (!Number.isFinite(min) || !Number.isFinite(max)) return ['auto', 'auto'];
     const pad = Math.max((max - min) * 0.08, min * 0.015, 0.01);
     return [Math.max(0, Number((min - pad).toFixed(4))), Number((max + pad).toFixed(4))];
-  }, [enrichedRows, showSma50, showSma200, showAvgLine, showTrades, holding, mappedMarkers]);
+  }, [enrichedRows, showSma50, showSma200, showAvgLine, showTrades, holding, mappedMarkers, chartData.price]);
 
   const latestRsi = chartData.latestRsi14;
   const rsiStatus =
@@ -307,24 +375,79 @@ export function StockTechnicalChart({
           {trades.length > 0 && (
             <button
               type="button"
+              role="switch"
+              aria-checked={showTrades}
               onClick={() => setShowTrades((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+              title="Enable or disable marking your buy and sell trade dates on this chart"
+              className={`inline-flex items-center gap-2 rounded border px-2.5 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 showTrades
-                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'border-slate-200 text-slate-400 dark:border-slate-800 dark:text-slate-500'
+                  ? 'border-emerald-600/60 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/50 dark:text-emerald-300'
+                  : 'border-slate-300 bg-transparent text-slate-500 hover:border-slate-400 hover:text-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
-              <span>B/S Markers ({mappedMarkers.length}/{trades.length})</span>
+              <span
+                className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+                  showTrades ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${
+                    showTrades ? 'translate-x-3' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+              <span>
+                My Trades: {showTrades ? 'On' : 'Off'} ({mappedMarkers.length}/{trades.length})
+              </span>
             </button>
           )}
         </div>
 
         {outOfRangeTradesCount > 0 && showTrades && (
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            {outOfRangeTradesCount} earlier {outOfRangeTradesCount === 1 ? 'trade' : 'trades'} outside range (try 1Y or 5Y)
-          </span>
+          <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            <span>
+              {outOfRangeTradesCount} earlier {outOfRangeTradesCount === 1 ? 'trade' : 'trades'} before this window
+            </span>
+            {onRequestRange && recommendedRange && (
+              <button
+                type="button"
+                onClick={() => onRequestRange(recommendedRange)}
+                className="font-mono font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
+              >
+                Switch to {recommendedRange.toUpperCase()}
+              </button>
+            )}
+          </div>
         )}
       </div>
+
+      {/* Exact Trade Dates Summary Line (unboxed metadata when trades are enabled) */}
+      {trades.length > 0 && showTrades && mappedMarkers.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+          <span className="font-sans text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            Marked trade dates:
+          </span>
+          {[...mappedMarkers]
+            .sort((a, b) => b.trade.date.localeCompare(a.trade.date))
+            .slice(0, 6)
+            .map((m) => (
+              <span
+                key={`summary-${m.trade.rowIndex}-${m.trade.date}-${m.trade.type}`}
+                className={
+                  m.trade.type === 'BUY'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }
+              >
+                {m.trade.type === 'BUY' ? '▲ BUY' : '▼ SELL'} {m.trade.date} ({formatShares(m.trade.shares)} @{' '}
+                {formatCurrency(m.yValue, currency)})
+              </span>
+            ))}
+          {mappedMarkers.length > 6 && (
+            <span className="text-slate-400">+{mappedMarkers.length - 6} more</span>
+          )}
+        </div>
+      )}
 
       {/* Main Price + SMA50 + SMA200 + Avg Price Dotted Line + Buy/Sell Markers */}
       <div className="mt-4 w-full" style={{ height: priceHeight }}>
@@ -332,7 +455,7 @@ export function StockTechnicalChart({
           <ComposedChart
             data={enrichedRows}
             syncId={syncId}
-            margin={{ top: 14, right: 8, left: 0, bottom: 0 }}
+            margin={{ top: 22, right: 8, left: 0, bottom: 0 }}
           >
             <defs>
               <linearGradient id={`priceGrad-${chartData.symbol}`} x1="0" y1="0" x2="0" y2="1">
@@ -342,7 +465,8 @@ export function StockTechnicalChart({
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
             <XAxis
-              dataKey="date"
+              dataKey="isoDate"
+              tickFormatter={(iso: string) => formatIsoAxisTick(iso, chartData.range)}
               tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
               tickLine={false}
               axisLine={false}
@@ -502,10 +626,29 @@ export function StockTechnicalChart({
               />
             )}
             {showTrades &&
+              dateLines.map((line) => (
+                <ReferenceLine
+                  key={`line-${line.barIsoDate}`}
+                  x={line.barIsoDate}
+                  stroke={line.stroke}
+                  strokeDasharray="3 3"
+                  strokeWidth={1.25}
+                  strokeOpacity={0.75}
+                  label={{
+                    value: line.displayLabel,
+                    position: 'top',
+                    fill: line.stroke,
+                    fontSize: 10,
+                    fontFamily: 'IBM Plex Mono',
+                    fontWeight: 600,
+                  }}
+                />
+              ))}
+            {showTrades &&
               mappedMarkers.map((m) => (
                 <ReferenceDot
-                  key={`${m.trade.rowIndex}-${m.trade.type}-${m.barDate}`}
-                  x={m.barDate}
+                  key={`${m.trade.rowIndex}-${m.trade.type}-${m.barIsoDate}`}
+                  x={m.barIsoDate}
                   y={m.yValue}
                   shape={renderTradeDot(m.trade.type)}
                   ifOverflow="extendDomain"
@@ -534,7 +677,7 @@ export function StockTechnicalChart({
                 margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="date" hide />
+                <XAxis dataKey="isoDate" hide />
                 <YAxis
                   domain={[0, 100]}
                   ticks={[30, 50, 70]}
@@ -596,7 +739,7 @@ export function StockTechnicalChart({
                 margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="date" hide />
+                <XAxis dataKey="isoDate" hide />
                 <YAxis
                   orientation="right"
                   width={78}
@@ -663,7 +806,7 @@ export function StockTechnicalChart({
                 syncId={syncId}
                 margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
               >
-                <XAxis dataKey="date" hide />
+                <XAxis dataKey="isoDate" hide />
                 <YAxis
                   orientation="right"
                   width={78}

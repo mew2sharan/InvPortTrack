@@ -17,7 +17,7 @@ import {
   PortfolioSummary,
   Trade,
 } from '../types/portfolio';
-import { fetchMarketChart } from '../services/marketApi';
+import { fetchFxRates, fetchMarketChart } from '../services/marketApi';
 import {
   formatCurrency,
   formatPercent,
@@ -93,6 +93,53 @@ export function OverviewSection({
   const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
   const leadTicker = holdings[0]?.ticker || '^GSPC';
 
+  const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number> | null>(null);
+  const [loadingFx, setLoadingFx] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    const loadFx = async () => {
+      try {
+        const rates = await fetchFxRates(['USD', 'EUR', 'INR']);
+        if (active) setFxRatesToSek(rates);
+      } catch {
+        // Keep previous rates if transient error
+      } finally {
+        if (active) setLoadingFx(false);
+      }
+    };
+    void loadFx();
+    const id = window.setInterval(() => {
+      void loadFx();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  const fxPairs = useMemo(() => {
+    const usdToSek = fxRatesToSek?.USD;
+    const eurToSek = fxRatesToSek?.EUR;
+    const inrToSek = fxRatesToSek?.INR;
+
+    const sekToInr = inrToSek && inrToSek > 0 ? 1 / inrToSek : null;
+    const usdToInr = usdToSek && inrToSek && inrToSek > 0 ? usdToSek / inrToSek : null;
+    const sekToEur = eurToSek && eurToSek > 0 ? 1 / eurToSek : null;
+    const usdToEur = usdToSek && eurToSek && eurToSek > 0 ? usdToSek / eurToSek : null;
+
+    const fmt = (val: number | null | undefined, decimals: number) =>
+      typeof val === 'number' && Number.isFinite(val) && val > 0 ? val.toFixed(decimals) : '—';
+
+    return [
+      { id: 'USD-SEK', label: 'USD → SEK', base: '1 USD', quote: 'SEK', value: fmt(usdToSek, 4) },
+      { id: 'SEK-INR', label: 'SEK → INR', base: '1 SEK', quote: 'INR', value: fmt(sekToInr, 4) },
+      { id: 'USD-INR', label: 'USD → INR', base: '1 USD', quote: 'INR', value: fmt(usdToInr, 2) },
+      { id: 'SEK-EUR', label: 'SEK → EUR', base: '1 SEK', quote: 'EUR', value: fmt(sekToEur, 4) },
+      { id: 'USD-EUR', label: 'USD → EUR', base: '1 USD', quote: 'EUR', value: fmt(usdToEur, 4) },
+    ];
+  }, [fxRatesToSek]);
+
   useEffect(() => {
     let active = true;
     const loadVol = async () => {
@@ -166,7 +213,7 @@ export function OverviewSection({
   }, [selectedSymbol, chartRange, chartRefreshTick]);
 
   const selectedHolding = useMemo(
-    () => holdings.find((h) => h.ticker === selectedSymbol),
+    () => holdings.find((h) => h.ticker.toUpperCase() === selectedSymbol.toUpperCase()),
     [holdings, selectedSymbol]
   );
   const selectedTrades = useMemo(
@@ -380,6 +427,52 @@ export function OverviewSection({
           <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
             Projected monthly passive income (run-rate)
           </div>
+        </div>
+      </section>
+
+      {/* Today's FX Rates Strip */}
+      <section
+        aria-label="Today's Foreign Exchange Rates"
+        className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-2.5 dark:border-slate-800">
+          <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+            FX Rates
+          </span>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Today&apos;s spot rate
+          </span>
+        </div>
+        <div className="grid grid-cols-2 divide-y divide-slate-200 sm:grid-cols-3 sm:divide-y-0 lg:grid-cols-5 lg:divide-x dark:divide-slate-800">
+          {fxPairs.map((pair, idx) => (
+            <div
+              key={pair.id}
+              className={`px-5 py-3.5 ${
+                idx > 0 ? 'sm:border-l lg:border-l-0 border-slate-200 dark:border-slate-800' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                  {pair.label}
+                </span>
+                <span className="font-mono">{pair.base}</span>
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5 font-mono tabular-nums">
+                {loadingFx && !fxRatesToSek ? (
+                  <div className="h-5 w-20 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                ) : (
+                  <>
+                    <span className="text-base font-semibold text-slate-900 dark:text-white">
+                      {pair.value}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {pair.quote}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 

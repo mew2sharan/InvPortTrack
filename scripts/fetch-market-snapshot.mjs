@@ -577,18 +577,26 @@ async function fetchSymbol(symbol) {
   }
 }
 
-async function fetchRateToSek(currency) {
-  const pair = `${currency}SEK=X`;
+async function fetchFxPairPrice(pair) {
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair)}?range=1d&interval=1d`;
     const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(8000) });
     if (!res.ok) return null;
     const json = await res.json();
     const p = json?.chart?.result?.[0]?.meta?.regularMarketPrice;
-    return typeof p === 'number' && Number.isFinite(p) && p > 0 ? round(p, 4) : null;
+    return typeof p === 'number' && Number.isFinite(p) && p > 0 ? p : null;
   } catch {
     return null;
   }
+}
+
+async function fetchRateToSek(currency) {
+  if (currency === 'SEK') return 1;
+  const direct = await fetchFxPairPrice(`${currency}SEK=X`);
+  if (direct !== null) return round(direct, 6);
+  const inverse = await fetchFxPairPrice(`SEK${currency}=X`);
+  if (inverse !== null && inverse > 0) return round(1 / inverse, 6);
+  return null;
 }
 
 async function main() {

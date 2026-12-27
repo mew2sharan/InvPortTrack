@@ -52,6 +52,7 @@ interface MarketTrendsViewProps {
 
 export function MarketTrendsView({
   activeSymbol,
+  inspectToken = 0,
   onSelectSymbol,
   holdings,
   trades,
@@ -112,11 +113,32 @@ export function MarketTrendsView({
   }, [activeSymbol, range, refreshTick, activeBenchmark?.label]);
 
   const activeQuote = quotes[activeSymbol];
-  const activeHolding = holdings.find((h) => h.ticker === activeSymbol);
+  const activeHolding = useMemo(
+    () => holdings.find((h) => h.ticker.toUpperCase() === activeSymbol.toUpperCase()),
+    [holdings, activeSymbol]
+  );
   const symbolTrades = useMemo(
     () => trades.filter((t) => t.ticker.toUpperCase() === activeSymbol.toUpperCase()),
     [trades, activeSymbol]
   );
+
+  // When opening an individual stock chart from Holdings/Watchlist, ensure the timeframe covers logged trade dates
+  useEffect(() => {
+    if (symbolTrades.length === 0) return;
+    const sortedDates = symbolTrades
+      .map((t) => t.date)
+      .filter(Boolean)
+      .sort();
+    const earliest = sortedDates[0];
+    if (!earliest) return;
+    const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
+    if (!Number.isFinite(ageDays)) return;
+    if (ageDays <= 90) return;
+    if (ageDays <= 180) setRange((curr) => (curr === '1mo' || curr === '3mo' ? '6mo' : curr));
+    else if (ageDays <= 365)
+      setRange((curr) => (curr === '1mo' || curr === '3mo' || curr === '6mo' ? '1y' : curr));
+    else setRange('5y');
+  }, [activeSymbol, inspectToken]);
 
   const isPositive = (chartData?.change ?? activeQuote?.change ?? 0) >= 0;
   const displayLabel = activeBenchmark?.label || activeSymbol;
@@ -331,13 +353,14 @@ export function MarketTrendsView({
           ) : chartData && chartData.points.length > 0 ? (
             <StockTechnicalChart
               chartData={chartData}
-              trades={isViewingCustomTicker ? symbolTrades : []}
-              holding={isViewingCustomTicker ? activeHolding : undefined}
+              trades={symbolTrades}
+              holding={activeHolding}
               darkMode={darkMode}
               priceHeight={330}
               showVolume={true}
               showRsiPanel={true}
               showMacdPanel={true}
+              onRequestRange={setRange}
             />
           ) : (
             <div className="mt-5 flex h-[320px] flex-col items-center justify-center rounded-md border border-dashed border-slate-200 text-center dark:border-slate-800">

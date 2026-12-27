@@ -655,10 +655,7 @@ export function HoldingsView({
                       return (
                         <tr
                           key={row.id}
-                          onClick={() => {
-                            if (row.kind === 'STOCK') onInspectTicker(row.ticker);
-                            else setActiveTab(row.kind === 'MUTUAL_FUND' ? 'mutual_funds' : 'etfs');
-                          }}
+                          onClick={() => onInspectTicker(row.ticker)}
                           className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         >
                           <td className="px-5 py-3.5">
@@ -729,13 +726,7 @@ export function HoldingsView({
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (row.kind === 'STOCK') onInspectTicker(row.ticker);
-                                  else
-                                    setActiveTab(
-                                      row.kind === 'MUTUAL_FUND' ? 'mutual_funds' : 'etfs'
-                                    );
-                                }}
+                                onClick={() => onInspectTicker(row.ticker)}
                                 title={`View ${row.ticker} chart`}
                                 aria-label={`View ${row.ticker} chart`}
                                 className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"

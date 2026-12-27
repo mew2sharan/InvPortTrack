@@ -526,6 +526,19 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
   }
 }
 
+async function fetchYahooFxPair(pair: string): Promise<number | null> {
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair)}?range=1d&interval=1d`;
+    const res = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const price = json?.chart?.result?.[0]?.meta?.regularMarketPrice;
+    return typeof price === 'number' && Number.isFinite(price) && price > 0 ? price : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchRateToSek(currency: string): Promise<number | null> {
   if (currency === 'SEK') return 1;
   const now = Date.now();
@@ -534,21 +547,29 @@ async function fetchRateToSek(currency: string): Promise<number | null> {
     return cached.rateToSek;
   }
 
-  const pair = `${currency}SEK=X`;
-  try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(pair)}?range=1d&interval=1d`;
-    const res = await fetch(url, { headers: YAHOO_HEADERS });
-    if (!res.ok) return null;
-    const json = (await res.json()) as any;
-    const price = json?.chart?.result?.[0]?.meta?.regularMarketPrice;
-    if (typeof price === 'number' && Number.isFinite(price) && price > 0) {
-      fxCache.set(currency, { rateToSek: price, expiresAt: now + 60000 });
-      return price;
+  let rate = await fetchYahooFxPair(`${currency}SEK=X`);
+  if (rate === null) {
+    const inverse = await fetchYahooFxPair(`SEK${currency}=X`);
+    if (inverse !== null && inverse > 0) {
+      rate = 1 / inverse;
     }
-    return null;
-  } catch {
-    return null;
   }
+  if (rate === null && currency !== 'USD') {
+    const [usdToSek, usdToCur] = await Promise.all([
+      fetchRateToSek('USD'),
+      fetchYahooFxPair(`USD${currency}=X`),
+    ]);
+    if (usdToSek !== null && usdToCur !== null && usdToCur > 0) {
+      rate = usdToSek / usdToCur;
+    }
+  }
+
+  if (rate !== null && Number.isFinite(rate) && rate > 0) {
+    const normalized = Number(rate.toFixed(6));
+    fxCache.set(currency, { rateToSek: normalized, expiresAt: now + 60000 });
+    return normalized;
+  }
+  return null;
 }
 
 let yahooCrumbCache: { cookie: string; crumb: string; expiresAt: number } | null = null;
