@@ -123,21 +123,144 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
   return result;
 }
 
+async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Promise<MarketChartData | null> {
+  try {
+    const fetchRange = range === '5y' ? '5y' : '2y';
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${fetchRange}&interval=1d&includePrePost=false`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const result = json?.chart?.result?.[0];
+    if (!result || !result.meta) return null;
+
+    const meta = result.meta;
+    const isPence = meta.currency === 'GBp';
+    const scale = isPence ? 0.01 : 1;
+    const timestamps: number[] = result.timestamp || [];
+    const quoteObj = result.indicators?.quote?.[0] || {};
+    const closes: Array<number | null> = quoteObj.close || [];
+    const opens: Array<number | null> = quoteObj.open || [];
+    const highs: Array<number | null> = quoteObj.high || [];
+    const lows: Array<number | null> = quoteObj.low || [];
+    const volumes: Array<number | null> = quoteObj.volume || [];
+
+    const allRaw: Array<{
+      timestamp: number;
+      isoDate: string;
+      date: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+    }> = [];
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const c = closes[i];
+      if (typeof c !== 'number' || !Number.isFinite(c)) continue;
+      const scaledClose = c * scale;
+      const o = typeof opens[i] === 'number' && Number.isFinite(opens[i]!) ? opens[i]! * scale : scaledClose;
+      const h = typeof highs[i] === 'number' && Number.isFinite(highs[i]!) ? highs[i]! * scale : scaledClose;
+      const l = typeof lows[i] === 'number' && Number.isFinite(lows[i]!) ? lows[i]! * scale : scaledClose;
+      const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]!) ? volumes[i]! : 0;
+      const tsMs = timestamps[i] * 1000;
+      const iso = new Date(tsMs).toISOString().slice(0, 10);
+      const dt = new Date(tsMs).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(range === '5y' ? { year: '2-digit' } : {}),
+      });
+
+      allRaw.push({
+        timestamp: tsMs,
+        isoDate: iso,
+        date: dt,
+        open: Number(o.toFixed(4)),
+        high: Number(h.toFixed(4)),
+        low: Number(l.toFixed(4)),
+        close: Number(scaledClose.toFixed(4)),
+        volume: Math.round(v),
+      });
+    }
+
+    if (allRaw.length === 0) return null;
+
+    const windowMap: Record<ChartRange, number> = {
+      '1mo': 32 * 24 * 3600000,
+      '3mo': 93 * 24 * 3600000,
+      '6mo': 186 * 24 * 3600000,
+      '1y': 368 * 24 * 3600000,
+      '5y': 5 * 366 * 24 * 3600000,
+    };
+    const windowMs = windowMap[range] || windowMap['1mo'];
+    const latestTs = allRaw[allRaw.length - 1].timestamp;
+    const cutoff = latestTs - windowMs;
+    const sliced = allRaw.filter((p) => p.timestamp >= cutoff);
+    const points = sliced.length >= 2 ? sliced : allRaw;
+
+    const latestPoint = points[points.length - 1];
+    const price =
+      typeof meta.regularMarketPrice === 'number'
+        ? Number((meta.regularMarketPrice * scale).toFixed(4))
+        : latestPoint?.close ?? 0;
+    const baseClose = points[0]?.close ?? price;
+    const change = price - baseClose;
+    const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
+
+    return {
+      symbol: meta.symbol || symbol,
+      name: meta.longName || meta.shortName || symbol,
+      currency:
+        (meta.currency || 'USD').toUpperCase() === 'GBp'
+          ? 'GBP'
+          : (meta.currency || 'USD').toUpperCase(),
+      exchange: meta.fullExchangeName || meta.exchangeName || '',
+      price,
+      previousClose: Number(baseClose.toFixed(4)),
+      change: Number(change.toFixed(4)),
+      changePercent: Number(changePercent.toFixed(3)),
+      range,
+      latestSma50: null,
+      latestSma200: null,
+      latestRsi14: null,
+      latestMacd: null,
+      latestMacdSignal: null,
+      latestMacdHist: null,
+      points: points.map((p) => ({
+        ...p,
+        sma50: null,
+        sma200: null,
+        rsi14: null,
+        macd: null,
+        macdSignal: null,
+        macdHist: null,
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMarketChart(symbol: string, range: ChartRange): Promise<MarketChartData> {
   const upper = symbol.trim().toUpperCase();
-  const isGitHubPages = window.location.hostname.includes('github.io');
-  if (!isGitHubPages) {
-    try {
-      const res = await fetch(
-        `/api/market/chart/${encodeURIComponent(upper)}?range=${encodeURIComponent(range)}`
-      );
-      if (res.ok) {
-        return (await res.json()) as MarketChartData;
-      }
-    } catch {}
+
+  // 1. Try backend API route
+  try {
+    const res = await fetch(
+      `/api/market/chart/${encodeURIComponent(upper)}?range=${encodeURIComponent(range)}`
+    );
+    if (res.ok) {
+      return (await res.json()) as MarketChartData;
+    }
+  } catch {}
+
+  // 2. Try direct real Yahoo Finance fetch for actual market prices and history
+  const directReal = await fetchRealYahooChartDirect(upper, range);
+  if (directReal && directReal.points.length > 0) {
+    return directReal;
   }
 
-  // Fallback chart generation for static hosting or API failure respecting range
+  // 3. Fallback chart generation only as last resort
   const baseQ = generateFallbackQuote(upper);
   const countMap: Record<ChartRange, number> = {
     '1mo': 30,
