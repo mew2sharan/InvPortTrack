@@ -114,7 +114,7 @@ function safeSymbolKey(symbol) {
 }
 
 async function fetchSymbol(symbol) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5y&interval=1d&includePrePost=false`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5y&interval=1d&includePrePost=false&events=div`;
   try {
     const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(12000) });
     if (!res.ok) return null;
@@ -163,6 +163,36 @@ async function fetchSymbol(symbol) {
       c: r[4],
     }));
 
+    const rawDivs = result?.events?.dividends || {};
+    const divEvents = Object.values(rawDivs)
+      .map((d) => ({
+        ts: Number(d?.date || 0) * 1000,
+        date: new Date(Number(d?.date || 0) * 1000).toISOString().slice(0, 10),
+        amount: round(Number(d?.amount || 0) * scale, 4),
+      }))
+      .filter((d) => d.ts > 0 && Number.isFinite(d.amount) && d.amount > 0)
+      .sort((a, b) => a.ts - b.ts);
+
+    const oneYearAgo = Date.now() - 365 * 24 * 3600 * 1000;
+    const ttmDivs = divEvents.filter((d) => d.ts >= oneYearAgo);
+    const annualDps = round(ttmDivs.reduce((acc, d) => acc + d.amount, 0), 4);
+    const yieldPercent = price > 0 ? round((annualDps / price) * 100, 2) : 0;
+    const frequency =
+      ttmDivs.length >= 10 ? 12 : ttmDivs.length >= 3 ? 4 : ttmDivs.length === 2 ? 2 : ttmDivs.length === 1 ? 1 : 0;
+    const lastDiv = divEvents[divEvents.length - 1] || null;
+    const dividend =
+      divEvents.length > 0
+        ? {
+            currency: normalizeCurrency(meta.currency),
+            annualDps,
+            frequency,
+            yieldPercent,
+            lastExDate: lastDiv?.date || null,
+            lastAmount: lastDiv?.amount || 0,
+            payouts: divEvents.slice(-8).map((d) => [d.date, d.amount]),
+          }
+        : null;
+
     return {
       meta: {
         symbol: meta.symbol || symbol,
@@ -182,6 +212,7 @@ async function fetchSymbol(symbol) {
         sparkline,
       },
       rows,
+      dividend,
     };
   } catch {
     return null;
@@ -214,6 +245,7 @@ async function main() {
 
   const quotes = {};
   const availableCharts = {};
+  const dividends = {};
   const batchSize = 8;
 
   for (let i = 0; i < SYMBOLS.length; i += batchSize) {
@@ -226,6 +258,7 @@ async function main() {
       const key = safeSymbolKey(upper);
       quotes[upper] = res.meta;
       availableCharts[upper] = key;
+      if (res.dividend) dividends[upper] = res.dividend;
 
       fs.writeFileSync(
         path.join(chartsDir, `${key}.json`),
@@ -244,7 +277,9 @@ async function main() {
   });
 
   const fetchedCount = Object.keys(quotes).length;
-  console.log(`Fetched ${fetchedCount}/${SYMBOLS.length} symbols, ${Object.keys(fxToSek).length} FX rates.`);
+  console.log(
+    `Fetched ${fetchedCount}/${SYMBOLS.length} symbols, ${Object.keys(dividends).length} dividend schedules, ${Object.keys(fxToSek).length} FX rates.`
+  );
 
   if (fetchedCount === 0) {
     console.warn('Warning: No symbols fetched; keeping existing snapshot if present.');
@@ -260,6 +295,7 @@ async function main() {
       fxToSek,
       quotes,
       availableCharts,
+      dividends,
     })
   );
 

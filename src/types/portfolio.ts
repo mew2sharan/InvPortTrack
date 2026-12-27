@@ -26,16 +26,36 @@ export interface Trade {
   notes: string;
 }
 
+export type DividendStatus = 'RECEIVED' | 'UPCOMING';
+
 export interface DividendRecord {
   rowIndex: number; // 1-based row number in Dividends sheet tab
   date: string; // YYYY-MM-DD (Payment Date)
-  recordDate: string; // YYYY-MM-DD (Record Date)
+  recordDate: string; // YYYY-MM-DD (Record / Ex-Div Date)
   ticker: string;
-  amount: number; // gross dividend received in local currency
+  amount: number; // gross dividend amount in local currency
   currency: string;
   withholdingTax: number; // tax withheld in local currency
-  netAmount: number; // net received in local currency
+  netAmount: number; // net received/expected in local currency
   notes: string;
+  status?: DividendStatus;
+  perShare?: number;
+}
+
+export interface DividendPayoutEvent {
+  date: string; // YYYY-MM-DD ex-date
+  amount: number; // per share
+}
+
+export interface DividendInfo {
+  symbol: string;
+  currency: string;
+  annualDps: number; // trailing 12-month dividend per share
+  frequency: number; // estimated payouts per year (0, 1, 2, 4, 12)
+  yieldPercent: number; // trailing annual yield %
+  lastExDate: string | null;
+  lastAmount: number; // most recent per-share payout
+  payouts: DividendPayoutEvent[];
 }
 
 export interface SparkPoint {

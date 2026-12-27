@@ -1,4 +1,4 @@
-import { ChartRange, MarketChartData, MarketQuote, TickerSearchResult } from '../types/portfolio';
+import { ChartRange, DividendInfo, MarketChartData, MarketQuote, TickerSearchResult } from '../types/portfolio';
 
 // Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
@@ -31,12 +31,23 @@ const BASELINE_PRICES: Record<string, { name: string; price: number; currency: s
   'EQT.ST': { name: 'EQT AB', price: 342.00, currency: 'SEK', exchange: 'STO' },
 };
 
+interface SnapshotDividendEntry {
+  currency: string;
+  annualDps: number;
+  frequency: number;
+  yieldPercent: number;
+  lastExDate: string | null;
+  lastAmount: number;
+  payouts: Array<[string, number]>;
+}
+
 interface SnapshotIndex {
   updatedAt: number;
   updatedIso: string;
   fxToSek: Record<string, number>;
   quotes: Record<string, MarketQuote>;
   availableCharts: Record<string, string>;
+  dividends?: Record<string, SnapshotDividendEntry>;
 }
 
 type CompactRow = [string, number, number, number, number, number]; // [isoDate, open, high, low, close, volume]
@@ -80,11 +91,16 @@ function normalizeCurrency(raw: unknown): string {
   return s.toUpperCase();
 }
 
-function loadSnapshotIndex(): Promise<SnapshotIndex | null> {
+function loadSnapshotIndex(forceReload = false): Promise<SnapshotIndex | null> {
+  if (forceReload) {
+    snapshotIndexPromise = null;
+  }
   if (!snapshotIndexPromise) {
     snapshotIndexPromise = (async () => {
       try {
-        const res = await fetch(`${getBaseUrl()}market-snapshot/index.json`);
+        const res = await fetch(`${getBaseUrl()}market-snapshot/index.json`, {
+          cache: 'no-cache',
+        });
         if (!res.ok) {
           snapshotIndexPromise = null;
           return null;
@@ -109,21 +125,21 @@ function loadSnapshotIndex(): Promise<SnapshotIndex | null> {
   return snapshotIndexPromise;
 }
 
-async function loadSnapshotChartFile(symbol: string): Promise<SnapshotChartFile | null> {
+async function loadSnapshotChartFile(symbol: string, forceReload = false): Promise<SnapshotChartFile | null> {
   const upper = symbol.trim().toUpperCase();
   const snapSym = resolveSnapshotSymbol(upper);
-  if (snapshotRawRowsCache.has(snapSym)) {
+  if (!forceReload && snapshotRawRowsCache.has(snapSym)) {
     return snapshotRawRowsCache.get(snapSym)!;
   }
 
-  const index = await loadSnapshotIndex();
+  const index = await loadSnapshotIndex(forceReload);
   const key = index?.availableCharts?.[snapSym] || safeSymbolKey(snapSym);
-  if (index && !index.availableCharts?.[snapSym]) {
-    return null;
-  }
 
+  // Always attempt to fetch the chart JSON directly (even if an older cached index omitted it)
   try {
-    const res = await fetch(`${getBaseUrl()}market-snapshot/charts/${encodeURIComponent(key)}.json`);
+    const res = await fetch(`${getBaseUrl()}market-snapshot/charts/${encodeURIComponent(key)}.json`, {
+      cache: forceReload ? 'no-cache' : 'default',
+    });
     if (!res.ok) return null;
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('text/html')) return null;
@@ -610,7 +626,7 @@ export async function fetchMarketChart(
   }
 
   // 2. Real static Yahoo Finance 5-year snapshot (works cleanly on GitHub Pages with zero CORS!)
-  const snapFile = await loadSnapshotChartFile(upper);
+  const snapFile = await loadSnapshotChartFile(upper, forceRefresh);
   if (snapFile) {
     const data = buildChartFromSnapshotFile(snapFile, range);
     clientChartCache.set(cacheKey, { data, expiresAt: now + CHART_CACHE_TTL_MS });
@@ -678,4 +694,51 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
     }
   });
   return results.slice(0, 8);
+}
+
+export async function fetchDividendInfo(
+  symbols: string[]
+): Promise<Record<string, DividendInfo>> {
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  if (unique.length === 0) return {};
+
+  const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
+  // 1. Live Express backend proxy
+  if (!isGitHubPages) {
+    try {
+      const res = await fetch(
+        `/api/market/dividends?symbols=${encodeURIComponent(unique.join(','))}`
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { dividends?: Record<string, DividendInfo> };
+        if (data?.dividends && Object.keys(data.dividends).length > 0) {
+          return data.dividends;
+        }
+      }
+    } catch {
+      // Fall through to static snapshot
+    }
+  }
+
+  // 2. Real static snapshot dividend schedule (GitHub Pages / offline fallback)
+  const snapshot = await loadSnapshotIndex();
+  const result: Record<string, DividendInfo> = {};
+  unique.forEach((sym) => {
+    const snapSym = resolveSnapshotSymbol(sym);
+    const entry = snapshot?.dividends?.[snapSym];
+    if (entry) {
+      result[sym] = {
+        symbol: sym,
+        currency: normalizeCurrency(entry.currency),
+        annualDps: entry.annualDps,
+        frequency: entry.frequency,
+        yieldPercent: entry.yieldPercent,
+        lastExDate: entry.lastExDate,
+        lastAmount: entry.lastAmount,
+        payouts: (entry.payouts || []).map(([date, amount]) => ({ date, amount })),
+      };
+    }
+  });
+  return result;
 }

@@ -26,6 +26,8 @@ export const DIVIDEND_HEADERS = [
   'WithholdingTax',
   'NetAmount',
   'Notes',
+  'Status',
+  'PerShare',
 ];
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
@@ -273,7 +275,8 @@ export async function initializeDividendHeaders(
   spreadsheetId: string,
   tabName = DIVIDEND_TAB_NAME
 ): Promise<void> {
-  const range = `${escapeTabName(tabName)}!A1:G1`;
+  const lastCol = colIndexToLetter(DIVIDEND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
     accessToken,
@@ -650,7 +653,7 @@ export async function readDividendsFromSheet(
     return { dividends: [], dividendTab: null };
   }
 
-  const range = `${escapeTabName(dividendTab.title)}!A1:H2000`;
+  const range = `${escapeTabName(dividendTab.title)}!A1:J2000`;
   const data = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     accessToken
@@ -680,6 +683,8 @@ export async function readDividendsFromSheet(
   const colTax = hasHeader ? findCol(['tax', 'withholding'], 5) : 5;
   const colNet = hasHeader ? findCol(['net'], 6) : 6;
   const colNotes = hasHeader ? findCol(['note', 'memo', 'comment'], 7) : 7;
+  const colStatus = hasHeader ? findCol(['status', 'state'], 8) : 8;
+  const colPerShare = hasHeader ? findCol(['pershare', 'per share', 'dps'], 9) : 9;
 
   const dividends: DividendRecord[] = [];
   for (let i = startIdx; i < rows.length; i++) {
@@ -704,6 +709,9 @@ export async function readDividendsFromSheet(
     const date = normalizeDateString(row[colDate]);
     const recordDate = normalizeDateString(row[colRecordDate]) || date;
     const notes = String(row[colNotes] ?? '').trim();
+    const rawStatus = String(row[colStatus] ?? '').trim().toUpperCase();
+    const status = rawStatus === 'UPCOMING' ? 'UPCOMING' : 'RECEIVED';
+    const perShare = Math.abs(parseNumericCell(row[colPerShare]));
 
     dividends.push({
       rowIndex: i + 1,
@@ -715,20 +723,16 @@ export async function readDividendsFromSheet(
       withholdingTax,
       netAmount,
       notes,
+      status,
+      perShare: perShare > 0 ? perShare : undefined,
     });
   }
 
   return { dividends, dividendTab };
 }
 
-export async function appendDividendToSheet(
-  accessToken: string,
-  spreadsheetId: string,
-  tabName: string,
-  dividend: Omit<DividendRecord, 'rowIndex'>
-): Promise<void> {
-  const range = `${escapeTabName(tabName)}!A:H`;
-  const rowValues = [
+function buildDividendRowValues(dividend: Omit<DividendRecord, 'rowIndex'>): (string | number)[] {
+  return [
     dividend.date,
     dividend.recordDate || dividend.date,
     dividend.ticker.trim().toUpperCase(),
@@ -737,8 +741,19 @@ export async function appendDividendToSheet(
     dividend.withholdingTax,
     dividend.netAmount,
     dividend.notes,
+    dividend.status || 'RECEIVED',
+    dividend.perShare ?? '',
   ];
+}
 
+export async function appendDividendToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  dividend: Omit<DividendRecord, 'rowIndex'>
+): Promise<void> {
+  const lastCol = colIndexToLetter(DIVIDEND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     accessToken,
@@ -746,7 +761,51 @@ export async function appendDividendToSheet(
       method: 'POST',
       body: JSON.stringify({
         majorDimension: 'ROWS',
-        values: [rowValues],
+        values: [buildDividendRowValues(dividend)],
+      }),
+    }
+  );
+}
+
+export async function appendDividendsBatchToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  dividends: Array<Omit<DividendRecord, 'rowIndex'>>
+): Promise<void> {
+  if (dividends.length === 0) return;
+  const lastCol = colIndexToLetter(DIVIDEND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: dividends.map(buildDividendRowValues),
+      }),
+    }
+  );
+}
+
+export async function updateDividendInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  dividend: DividendRecord
+): Promise<void> {
+  const lastCol = colIndexToLetter(DIVIDEND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A${dividend.rowIndex}:${lastCol}${dividend.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [buildDividendRowValues(dividend)],
       }),
     }
   );

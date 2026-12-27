@@ -84,6 +84,9 @@ export function MarketTrendsView({
     const load = async () => {
       setLoading(true);
       setError(null);
+      setChartData((prev) =>
+        prev && prev.symbol.toUpperCase() === activeSymbol.toUpperCase() ? prev : null
+      );
       try {
         const force = refreshTick > 0;
         const data = await fetchMarketChart(activeSymbol, range, force);

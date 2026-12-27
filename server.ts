@@ -623,6 +623,74 @@ async function createServer() {
     res.json(chart);
   });
 
+  app.get('/api/market/dividends', async (req, res) => {
+    const raw = String(req.query.symbols || '');
+    const parts = raw
+      .split(',')
+      .map(sanitizeSymbol)
+      .filter((s): s is string => Boolean(s));
+    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 40);
+    if (uniqueSymbols.length === 0) {
+      res.json({ dividends: {} });
+      return;
+    }
+
+    const fetchDivForSymbol = async (symbol: string) => {
+      try {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=2y&interval=1d&events=div`;
+        const response = await fetch(url, { headers: YAHOO_HEADERS });
+        if (!response.ok) return null;
+        const json = (await response.json()) as any;
+        const result = json?.chart?.result?.[0];
+        if (!result?.meta) return null;
+        const meta = result.meta;
+        const isPence = meta.currency === 'GBp';
+        const scale = isPence ? 0.01 : 1;
+        const rawDivs = result?.events?.dividends || {};
+        const payouts = Object.values(rawDivs)
+          .map((d: any) => ({
+            ts: Number(d?.date || 0) * 1000,
+            date: new Date(Number(d?.date || 0) * 1000).toISOString().slice(0, 10),
+            amount: Number((Number(d?.amount || 0) * scale).toFixed(4)),
+          }))
+          .filter((d) => d.ts > 0 && Number.isFinite(d.amount) && d.amount > 0)
+          .sort((a, b) => a.ts - b.ts);
+
+        const oneYearAgo = Date.now() - 365 * 24 * 3600 * 1000;
+        const ttm = payouts.filter((p) => p.ts >= oneYearAgo);
+        const annualDps = Number(ttm.reduce((acc, p) => acc + p.amount, 0).toFixed(4));
+        const price =
+          typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0
+            ? meta.regularMarketPrice * scale
+            : 0;
+        const yieldPercent = price > 0 ? Number(((annualDps / price) * 100).toFixed(2)) : 0;
+        const frequency =
+          ttm.length >= 10 ? 12 : ttm.length >= 3 ? 4 : ttm.length === 2 ? 2 : ttm.length === 1 ? 1 : 0;
+        const last = payouts[payouts.length - 1] || null;
+
+        return {
+          symbol,
+          currency: normalizeCurrency(meta.currency),
+          annualDps,
+          frequency,
+          yieldPercent,
+          lastExDate: last?.date || null,
+          lastAmount: last?.amount || 0,
+          payouts: payouts.slice(-12).map((p) => ({ date: p.date, amount: p.amount })),
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const settled = await Promise.all(uniqueSymbols.map((s) => fetchDivForSymbol(s)));
+    const dividends: Record<string, any> = {};
+    uniqueSymbols.forEach((sym, idx) => {
+      if (settled[idx]) dividends[sym] = settled[idx];
+    });
+    res.json({ dividends, fetchedAt: Date.now() });
+  });
+
   app.get('/api/market/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     if (!q || q.length > 60) {
