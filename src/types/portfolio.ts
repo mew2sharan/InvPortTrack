@@ -19,6 +19,7 @@ export interface Trade {
   rowIndex: number; // 1-based row number in Google Sheet
   date: string; // YYYY-MM-DD
   ticker: string;
+  stockName?: string; // canonical full stock name stored in Column 2
   type: TradeType;
   shares: number;
   price: number; // execution price in original currency
@@ -216,7 +217,8 @@ export interface ConnectedSheet {
 
 export interface ColumnMapping {
   date: number;
-  ticker: number;
+  stockName?: number; // Column 2 ('Stock Name') storing canonical full name
+  ticker: number; // Dedicated 'Ticker' column (col L on new sheets) or -1 if absent
   type: number;
   shares: number;
   price: number;

@@ -20,6 +20,10 @@ import {
   inferCurrencyFromTicker,
 } from '../utils/avanzaFees';
 import { formatCurrency } from '../utils/portfolioMath';
+import {
+  registerCanonicalStockName,
+  resolveCanonicalStockName,
+} from '../utils/stockNameResolver';
 
 interface TradeModalProps {
   open: boolean;
@@ -29,6 +33,7 @@ interface TradeModalProps {
   avanzaClass: AvanzaCourtageClass;
   onChangeAvanzaClass: (next: AvanzaCourtageClass) => void;
   existingQuotes: Record<string, MarketQuote>;
+  existingTrades?: Trade[];
   onQuoteFetched?: (quote: MarketQuote) => void;
   onClose: () => void;
   onSubmitTrade: (
@@ -56,6 +61,7 @@ export function TradeModal({
   avanzaClass,
   onChangeAvanzaClass,
   existingQuotes,
+  existingTrades,
   onQuoteFetched,
   onClose,
   onSubmitTrade,
@@ -77,6 +83,7 @@ export function TradeModal({
   const [liveMetrics, setLiveMetrics] = useState<TradeLiveMetrics | null>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(false);
   const [submittingLive, setSubmittingLive] = useState(false);
+  const [selectedName, setSelectedName] = useState<string>('');
 
   const quoteReqIdRef = useRef(0);
   const priceManuallyEditedRef = useRef(false);
@@ -179,6 +186,7 @@ export function TradeModal({
       setShares(String(editingTrade.shares));
       setPrice(String(editingTrade.price));
       setNotes(editingTrade.notes);
+      setSelectedName(editingTrade.stockName || '');
       setLiveQuote(existingQuotesRef.current[sym] || null);
       lastLookedUpTickerRef.current = sym;
       // Fetch current live quote & metrics for reference without overwriting historical recorded price
@@ -190,6 +198,7 @@ export function TradeModal({
       setType('BUY');
       setShares('');
       setNotes('');
+      setSelectedName('');
       setLiveQuote(null);
       setPrice('');
       lastLookedUpTickerRef.current = '';
@@ -218,6 +227,16 @@ export function TradeModal({
     const q = liveQuote || existingQuotes[clean];
     return inferCurrencyFromTicker(clean || 'AAPL', q?.currency);
   }, [ticker, liveQuote, existingQuotes]);
+
+  const canonicalStockName = useMemo(() => {
+    const clean = ticker.trim().toUpperCase();
+    if (!clean) return '';
+    return resolveCanonicalStockName(clean, {
+      candidateName: liveQuote?.name || selectedName || editingTrade?.stockName,
+      existingTrades,
+      quotes: existingQuotes,
+    });
+  }, [ticker, liveQuote, selectedName, editingTrade, existingTrades, existingQuotes]);
 
   const numShares = Number.parseFloat(shares) || 0;
   const numPrice = Number.parseFloat(price) || 0;
@@ -314,6 +333,15 @@ export function TradeModal({
       return;
     }
 
+    const finalStockName = resolveCanonicalStockName(cleanTicker, {
+      candidateName: liveQuote?.name || selectedName || editingTrade?.stockName,
+      existingTrades,
+      quotes: existingQuotes,
+    });
+    if (finalStockName && finalStockName.toUpperCase() !== cleanTicker) {
+      registerCanonicalStockName(cleanTicker, finalStockName);
+    }
+
     const fxToSek =
       resolvedCurrency === 'SEK'
         ? 1
@@ -348,6 +376,7 @@ export function TradeModal({
       {
         date,
         ticker: cleanTicker,
+        stockName: finalStockName || cleanTicker,
         type,
         shares: numShares,
         price: resolvedPrice,
@@ -456,6 +485,7 @@ export function TradeModal({
                       setLiveQuote(null);
                       setQuoteSource(null);
                       setQuoteFetchedAt(null);
+                      setSelectedName('');
                       setPrice('');
                     }
                   }}
@@ -489,6 +519,7 @@ export function TradeModal({
                         e.preventDefault();
                         const sym = item.symbol.toUpperCase();
                         setTicker(sym);
+                        setSelectedName(item.name || '');
                         setShowDropdown(false);
                         if (!editingTrade) {
                           priceManuallyEditedRef.current = false;
@@ -541,11 +572,13 @@ export function TradeModal({
                 <div className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-400">
                   {liveQuote ? (
                     <>
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-200">
-                        {liveQuote.symbol}
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {canonicalStockName || liveQuote.name}
                       </span>
                       {' · '}
-                      <span>{liveQuote.name}</span>
+                      <span className="font-mono text-slate-500 dark:text-slate-400">
+                        {liveQuote.symbol}
+                      </span>
                       {' · '}
                       <span className="font-mono">{liveQuote.currency}</span>
                       {quoteSource === 'live' && quoteFetchedAt && (

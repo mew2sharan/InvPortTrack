@@ -55,7 +55,12 @@ import {
   updateFundInSheet,
   updateTradeInSheet,
 } from './services/googleSheets';
-import { fetchMarketQuotes } from './services/marketApi';
+import { fetchMarketQuotes, searchMarketTickers } from './services/marketApi';
+import {
+  looksLikeTicker,
+  registerCanonicalStockName,
+  resolveCanonicalStockName,
+} from './utils/stockNameResolver';
 import {
   BrowserNotificationPermission,
   getNotificationPermission,
@@ -286,7 +291,41 @@ export default function App() {
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'MUTUAL_FUND'),
           readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'ETF'),
         ]);
-        setTrades(tradeRes.trades);
+        let resolvedTrades = tradeRes.trades;
+        const unresolvedNames = Array.from(
+          new Set(
+            resolvedTrades
+              .filter((t) => !looksLikeTicker(t.ticker) && t.stockName)
+              .map((t) => t.stockName!)
+          )
+        );
+        if (unresolvedNames.length > 0) {
+          const searchEntries = await Promise.all(
+            unresolvedNames.map(async (name) => {
+              const hits = await searchMarketTickers(name).catch(() => []);
+              const best = hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF') || hits[0];
+              return best ? ([name, best.symbol.toUpperCase()] as const) : null;
+            })
+          );
+          const resolvedMap = new Map<string, string>();
+          searchEntries.forEach((entry) => {
+            if (entry) {
+              const [name, sym] = entry;
+              resolvedMap.set(name, sym);
+              registerCanonicalStockName(sym, name);
+            }
+          });
+          if (resolvedMap.size > 0) {
+            resolvedTrades = resolvedTrades.map((t) => {
+              if (!looksLikeTicker(t.ticker) && t.stockName && resolvedMap.has(t.stockName)) {
+                return { ...t, ticker: resolvedMap.get(t.stockName)! };
+              }
+              return t;
+            });
+          }
+        }
+
+        setTrades(resolvedTrades);
         setColumnMap(tradeRes.columnMap);
         setSheetIsEmpty(tradeRes.isEmpty);
         setHasRecognizedHeaders(tradeRes.hasRecognizedHeaders);
@@ -784,16 +823,31 @@ export default function App() {
     const peLabel = typeof tradeInput.pe === 'number' ? tradeInput.pe.toFixed(2) : 'N/A';
     const rsiLabel = typeof tradeInput.rsi14 === 'number' ? tradeInput.rsi14.toFixed(2) : 'N/A';
 
+    const canonicalStockName = resolveCanonicalStockName(tradeInput.ticker, {
+      candidateName: tradeInput.stockName,
+      existingTrades: trades,
+      quotes,
+    });
+    if (canonicalStockName && canonicalStockName.toUpperCase() !== tradeInput.ticker.toUpperCase()) {
+      registerCanonicalStockName(tradeInput.ticker, canonicalStockName);
+    }
+    const tradeToSave: Omit<Trade, 'rowIndex'> = {
+      ...tradeInput,
+      stockName: canonicalStockName || tradeInput.ticker,
+      currency: origCurrency,
+    };
+
     if (editingRowIndex) {
       setConfirmRequest({
         title: `Update Row #${editingRowIndex} in Google Sheet`,
         description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${connectedSheet.tabName}) with these updated transaction details?`,
         details: [
-          `Action: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price, origCurrency)} (${sekLabel})`,
+          `Stock (Col B): ${tradeToSave.stockName} (${tradeToSave.ticker})`,
+          `Action: ${tradeToSave.type} ${tradeToSave.shares} @ ${formatCurrency(tradeToSave.price, origCurrency)} (${sekLabel})`,
           `Live Metrics: P/E ${peLabel} · RSI14 ${rsiLabel}`,
-          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees, origCurrency)}`,
+          `Date: ${tradeToSave.date} · Fees: ${formatCurrency(tradeToSave.fees, origCurrency)}`,
           `Net Total: ${formatCurrency(net, origCurrency)}`,
-          tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (empty)',
+          tradeToSave.notes ? `Notes: ${tradeToSave.notes}` : 'Notes: (empty)',
         ],
         confirmLabel: 'Update Row in Sheet',
         variant: 'primary',
@@ -810,19 +864,19 @@ export default function App() {
               accessToken,
               connectedSheet.spreadsheetId,
               connectedSheet.tabName,
-              { ...tradeInput, currency: origCurrency, rowIndex: editingRowIndex },
+              { ...tradeToSave, rowIndex: editingRowIndex },
               activeMapping
             );
             setTradeModalOpen(false);
             setEditingTrade(null);
             await loadTrades(accessToken, connectedSheet);
-            void fetchMarketQuotes([tradeInput.ticker], { forceLive: true }).then((res) => {
-              const q = res.quotes[tradeInput.ticker.toUpperCase()];
-              if (q && res.sources[tradeInput.ticker.toUpperCase()] !== 'fallback') {
-                setQuotes((prev) => ({ ...prev, [tradeInput.ticker.toUpperCase()]: q }));
+            void fetchMarketQuotes([tradeToSave.ticker], { forceLive: true }).then((res) => {
+              const q = res.quotes[tradeToSave.ticker.toUpperCase()];
+              if (q && res.sources[tradeToSave.ticker.toUpperCase()] !== 'fallback') {
+                setQuotes((prev) => ({ ...prev, [tradeToSave.ticker.toUpperCase()]: q }));
               }
             });
-            pushToast('Trade Updated', `Row #${editingRowIndex} (${tradeInput.ticker}) saved to Google Sheet.`, 'info');
+            pushToast('Trade Updated', `Row #${editingRowIndex} (${tradeToSave.stockName}) saved to Google Sheet.`, 'info');
           } catch (err: any) {
             if (err?.name === 'AuthExpiredError') {
               handleAuthExpired();
@@ -834,14 +888,15 @@ export default function App() {
       });
     } else {
       setConfirmRequest({
-        title: `Append ${tradeInput.type} Order to Google Sheet`,
+        title: `Append ${tradeToSave.type} Order to Google Sheet`,
         description: `Add this new transaction row to "${connectedSheet.title}" (${connectedSheet.tabName})?`,
         details: [
-          `Order: ${tradeInput.type} ${tradeInput.shares} ${tradeInput.ticker} @ ${formatCurrency(tradeInput.price, origCurrency)} (${sekLabel})`,
+          `Stock (Col B): ${tradeToSave.stockName} (${tradeToSave.ticker})`,
+          `Order: ${tradeToSave.type} ${tradeToSave.shares} @ ${formatCurrency(tradeToSave.price, origCurrency)} (${sekLabel})`,
           `Live Metrics: P/E ${peLabel} · RSI14 ${rsiLabel}`,
-          `Date: ${tradeInput.date} · Fees: ${formatCurrency(tradeInput.fees, origCurrency)}`,
+          `Date: ${tradeToSave.date} · Fees: ${formatCurrency(tradeToSave.fees, origCurrency)}`,
           `Net Total: ${formatCurrency(net, origCurrency)}`,
-          tradeInput.notes ? `Notes: ${tradeInput.notes}` : 'Notes: (none)',
+          tradeToSave.notes ? `Notes: ${tradeToSave.notes}` : 'Notes: (none)',
         ],
         confirmLabel: 'Save Trade to Sheet',
         variant: 'primary',
@@ -858,7 +913,7 @@ export default function App() {
               accessToken,
               connectedSheet.spreadsheetId,
               connectedSheet.tabName,
-              { ...tradeInput, currency: origCurrency },
+              tradeToSave,
               activeMapping
             );
             setTradeModalOpen(false);
@@ -1626,7 +1681,7 @@ export default function App() {
               onHeadersInitialized={async () => {
                 if (connectedSheet) {
                   await loadTrades(accessToken, connectedSheet);
-                  pushToast('Headers Written', `Initialized A1:K1 in "${connectedSheet.tabName}".`, 'info');
+                  pushToast('Headers Written', `Initialized A1:L1 in "${connectedSheet.tabName}".`, 'info');
                 }
               }}
               onRequestConfirm={setConfirmRequest}
@@ -1645,6 +1700,7 @@ export default function App() {
         avanzaClass={avanzaClass}
         onChangeAvanzaClass={setAvanzaClass}
         existingQuotes={quotes}
+        existingTrades={trades}
         onQuoteFetched={(quote) => {
           setQuotes((prev) => ({ ...prev, [quote.symbol.toUpperCase()]: quote }));
         }}

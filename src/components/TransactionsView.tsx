@@ -7,6 +7,7 @@ import {
   inferCurrencyFromTicker,
 } from '../utils/avanzaFees';
 import { formatCurrency, formatShares } from '../utils/portfolioMath';
+import { getDisplayStockName } from '../utils/stockNameResolver';
 
 interface TransactionsViewProps {
   trades: Trade[];
@@ -43,7 +44,9 @@ export function TransactionsView({
       .filter((t) => {
         if (sideFilter !== 'ALL' && t.type !== sideFilter) return false;
         if (!q) return true;
+        const displayName = getDisplayStockName(t, quotes, trades).toLowerCase();
         return (
+          displayName.includes(q) ||
           t.ticker.toLowerCase().includes(q) ||
           t.notes.toLowerCase().includes(q) ||
           t.date.includes(q)
@@ -53,12 +56,12 @@ export function TransactionsView({
         const cmp = b.date.localeCompare(a.date);
         return cmp !== 0 ? cmp : b.rowIndex - a.rowIndex;
       });
-  }, [trades, search, sideFilter]);
+  }, [trades, quotes, search, sideFilter]);
 
   const handleExportCsv = () => {
     const header = [
       'Date',
-      'Ticker',
+      'Stock Name',
       'Type',
       'Shares',
       'Price',
@@ -68,11 +71,13 @@ export function TransactionsView({
       'RSI14',
       'AvanzaFee',
       'Notes',
+      'Ticker',
     ];
     const lines = [
       header.join(','),
       ...filtered.map((t) => {
         const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
+        const fullName = getDisplayStockName(t, quotes, trades);
         const avanzaFee = calculateAvanzaFee({
           ticker: t.ticker,
           currency,
@@ -83,7 +88,7 @@ export function TransactionsView({
 
         return [
           t.date,
-          t.ticker,
+          `"${fullName.replace(/"/g, '""')}"`,
           t.type,
           t.shares,
           t.price,
@@ -93,6 +98,7 @@ export function TransactionsView({
           t.rsi14 ?? '',
           avanzaFee,
           `"${t.notes.replace(/"/g, '""')}"`,
+          t.ticker,
         ].join(',');
       }),
     ];
@@ -207,7 +213,7 @@ export function TransactionsView({
               <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <th className="px-5 py-3 font-medium">Row</th>
                 <th className="px-3 py-3 font-medium">Date</th>
-                <th className="px-3 py-3 font-medium">Ticker</th>
+                <th className="px-3 py-3 font-medium">Stock Name</th>
                 <th className="px-3 py-3 font-medium">Side</th>
                 <th className="px-3 py-3 text-right font-medium">Shares</th>
                 <th className="px-3 py-3 text-right font-medium">Price (Orig)</th>
@@ -223,6 +229,7 @@ export function TransactionsView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {filtered.map((t) => {
                 const isBuy = t.type === 'BUY';
+                const fullName = getDisplayStockName(t, quotes, trades);
                 const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
                 const feeBreakdown = calculateAvanzaFee({
                   ticker: t.ticker,
@@ -247,12 +254,12 @@ export function TransactionsView({
                       {t.date}
                     </td>
                     <td className="px-3 py-3">
-                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                        {t.ticker}
-                      </span>
-                      <span className="ml-1.5 font-mono text-[10px] text-slate-400">
-                        {currency}
-                      </span>
+                      <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white" title={fullName}>
+                        {fullName}
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-400">
+                        {t.ticker} · {currency}
+                      </div>
                     </td>
                     <td className="px-3 py-3 font-mono text-xs font-semibold">
                       <span

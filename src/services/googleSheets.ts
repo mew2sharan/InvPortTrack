@@ -9,6 +9,13 @@ import {
   TradeType,
 } from '../types/portfolio';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
+import {
+  looksLikeTicker,
+  normalizeStockName,
+  registerCanonicalStockName,
+  resolveCanonicalStockName,
+  resolveTickerFromName,
+} from '../utils/stockNameResolver';
 
 export class AuthExpiredError extends Error {
   constructor(message = 'Your Google session expired. Please sign in again to continue.') {
@@ -19,7 +26,7 @@ export class AuthExpiredError extends Error {
 
 export const DEFAULT_HEADERS = [
   'Date',
-  'Ticker',
+  'Stock Name',
   'Type',
   'Shares',
   'Price',
@@ -29,6 +36,7 @@ export const DEFAULT_HEADERS = [
   'RSI14',
   'Fees',
   'Notes',
+  'Ticker',
 ];
 export const DIVIDEND_TAB_NAME = 'Dividends';
 export const DIVIDEND_HEADERS = [
@@ -60,7 +68,7 @@ export const FUND_HEADERS = [
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
   date: 0,
-  ticker: 1,
+  stockName: 1,
   type: 2,
   shares: 3,
   price: 4,
@@ -70,6 +78,7 @@ export const DEFAULT_COLUMN_MAP: ColumnMapping = {
   rsi14: 8,
   fees: 9,
   notes: 10,
+  ticker: 11,
 };
 
 export function parseSpreadsheetId(input: string): string | null {
@@ -499,7 +508,11 @@ function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; has
     );
 
   const date = findCol(['date', 'trade date', 'executed', 'time']);
-  const ticker = findCol(['ticker', 'symbol', 'stock', 'asset']);
+  const ticker = findCol(['ticker', 'symbol'], ['name', 'full name', 'company']);
+  const stockName = findCol(
+    ['stock name', 'full name', 'company name', 'company', 'security', 'name', 'stock', 'asset'],
+    ['ticker', 'symbol', 'tab', 'file']
+  );
   const type = findCol(['type', 'action', 'side', 'buy/sell', 'direction']);
   const shares = findCol(['shares', 'quantity', 'qty', 'units', 'amount']);
   const priceSek = findCol(['pricesek', 'price sek', 'price in sek', 'sek price', 'price_sek']);
@@ -516,13 +529,15 @@ function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; has
   const fees = findCol(['fees', 'fee', 'commission', 'brokerage']);
   const notes = findCol(['notes', 'note', 'memo', 'comment', 'description']);
 
-  const matchedCoreCount = [ticker, shares, price].filter((idx) => idx !== -1).length;
+  const hasIdentifier = stockName !== -1 || ticker !== -1;
+  const matchedCoreCount = [hasIdentifier, shares !== -1, price !== -1].filter(Boolean).length;
   if (matchedCoreCount >= 2) {
     return {
       hasRecognizedHeaders: true,
       mapping: {
         date: date !== -1 ? date : 0,
-        ticker: ticker !== -1 ? ticker : 1,
+        stockName: stockName !== -1 ? stockName : undefined,
+        ticker: ticker !== -1 ? ticker : stockName !== -1 ? -1 : 1,
         type: type !== -1 ? type : 2,
         shares: shares !== -1 ? shares : 3,
         price: price !== -1 ? price : 4,
@@ -543,9 +558,9 @@ function detectColumnMapping(headerRow: string[]): { mapping: ColumnMapping; has
 }
 
 /**
- * Ensures an existing Trades sheet has PriceSEK, Currency, PE, and RSI14 header columns.
- * Existing columns (including legacy 7-column layouts) are NEVER shifted or overwritten;
- * any missing columns are appended safely to the right of the header row.
+ * Ensures an existing Trades sheet has 'Stock Name' in Column 2 plus PriceSEK, Currency,
+ * PE, RSI14, and Ticker columns. Existing columns (Price, Fees, Notes, etc.) are NEVER
+ * shifted or overwritten; missing columns are appended safely to the right.
  */
 export async function ensureTradeMetricColumns(
   accessToken: string,
@@ -553,21 +568,39 @@ export async function ensureTradeMetricColumns(
   tabName: string,
   currentMapping: ColumnMapping
 ): Promise<ColumnMapping> {
-  const needsAny =
+  const needsUpgrade =
+    currentMapping.stockName === undefined ||
+    currentMapping.ticker < 0 ||
     currentMapping.priceSek === undefined ||
     currentMapping.currency === undefined ||
     currentMapping.pe === undefined ||
     currentMapping.rsi14 === undefined;
 
-  if (!needsAny) return currentMapping;
+  if (!needsUpgrade) return currentMapping;
 
   const headerRes = await googleFetch<{ values?: string[][] }>(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${escapeTabName(tabName)}!A1:P1`)}`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`${escapeTabName(tabName)}!A1:R1`)}`,
     accessToken
   );
   const existingHeaders = (headerRes.values?.[0] || []).map((h) => String(h ?? ''));
   const nextHeaders = [...existingHeaders];
   const updated: ColumnMapping = { ...currentMapping };
+
+  // Upgrade legacy column 2 header from 'Ticker' -> 'Stock Name' without shifting any other column
+  if (updated.stockName === undefined) {
+    if (updated.ticker === 1) {
+      while (nextHeaders.length <= 1) nextHeaders.push('');
+      nextHeaders[1] = 'Stock Name';
+      updated.stockName = 1;
+      updated.ticker = -1; // Will be appended safely to the right below
+    } else if (nextHeaders.length > 1 && !nextHeaders[1].trim()) {
+      nextHeaders[1] = 'Stock Name';
+      updated.stockName = 1;
+    } else {
+      updated.stockName = nextHeaders.length;
+      nextHeaders.push('Stock Name');
+    }
+  }
 
   const addIfMissing = (key: 'priceSek' | 'currency' | 'pe' | 'rsi14', label: string) => {
     if (updated[key] === undefined) {
@@ -580,6 +613,11 @@ export async function ensureTradeMetricColumns(
   addIfMissing('currency', 'Currency');
   addIfMissing('pe', 'PE');
   addIfMissing('rsi14', 'RSI14');
+
+  if (updated.ticker < 0) {
+    updated.ticker = nextHeaders.length;
+    nextHeaders.push('Ticker');
+  }
 
   const lastCol = colIndexToLetter(nextHeaders.length - 1);
   const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
@@ -640,7 +678,7 @@ export async function readTradesFromSheet(
   hasRecognizedHeaders: boolean;
   columnMap: ColumnMapping;
 }> {
-  const range = `${escapeTabName(tabName)}!A1:P2000`;
+  const range = `${escapeTabName(tabName)}!A1:R2000`;
   const data = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     accessToken
@@ -683,24 +721,61 @@ export async function readTradesFromSheet(
     const row = rows[i];
     if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
 
-    const ticker = String(row[mapping.ticker] ?? '')
-      .trim()
-      .toUpperCase();
+    const rawStockName =
+      mapping.stockName !== undefined && mapping.stockName >= 0
+        ? normalizeStockName(String(row[mapping.stockName] ?? ''))
+        : '';
+    const rawTicker =
+      mapping.ticker >= 0 && mapping.ticker !== mapping.stockName
+        ? normalizeStockName(String(row[mapping.ticker] ?? '')).toUpperCase()
+        : '';
+
     const rawShares = parseNumericCell(row[mapping.shares]);
     const shares = Math.abs(rawShares);
     const price = Math.abs(parseNumericCell(row[mapping.price]));
 
-    // Skip rows that are not valid stock transactions
-    if (!ticker || !/^[A-Z0-9.^=-]{1,16}$/.test(ticker) || shares <= 0) {
+    if ((!rawStockName && !rawTicker) || shares <= 0) {
       continue;
     }
+
+    let ticker = '';
+    if (rawTicker && looksLikeTicker(rawTicker)) {
+      ticker = rawTicker;
+    } else if (rawStockName) {
+      const resolved = resolveTickerFromName(rawStockName, { existingTrades: trades });
+      ticker = resolved || rawStockName.toUpperCase();
+    } else if (rawTicker) {
+      ticker = resolveTickerFromName(rawTicker, { existingTrades: trades }) || rawTicker;
+    }
+
+    if (!ticker) continue;
+
+    const isKnownTicker = looksLikeTicker(ticker);
+    const rawCandidateName =
+      rawStockName && rawStockName.toUpperCase() !== ticker && !looksLikeTicker(rawStockName)
+        ? rawStockName
+        : undefined;
+
+    if (isKnownTicker && rawCandidateName) {
+      registerCanonicalStockName(ticker, rawCandidateName);
+    }
+
+    const stockName = isKnownTicker
+      ? resolveCanonicalStockName(ticker, {
+          candidateName: rawCandidateName,
+          existingTrades: trades,
+        })
+      : rawStockName || ticker;
 
     const type = normalizeTradeType(row[mapping.type], rawShares);
     const fees = Math.abs(parseNumericCell(row[mapping.fees]));
     const date = normalizeDateString(row[mapping.date]);
     const notes = String(row[mapping.notes] ?? '').trim();
     const priceSek = parseOptionalPositive(mapping.priceSek, row);
-    const currencyRaw = mapping.currency !== undefined ? String(row[mapping.currency] ?? '').trim().toUpperCase() : '';
+    const currencyRaw =
+      mapping.currency !== undefined
+        ? String(row[mapping.currency] ?? '').trim().toUpperCase()
+        : '';
     const pe = parseOptionalNumber(mapping.pe, row);
     const rsi14 = parseOptionalNumber(mapping.rsi14, row);
 
@@ -708,6 +783,7 @@ export async function readTradesFromSheet(
       rowIndex: i + 1, // 1-based sheet row number
       date,
       ticker,
+      stockName,
       type,
       shares,
       price,
@@ -719,6 +795,28 @@ export async function readTradesFromSheet(
       notes,
     });
   }
+
+  // Consistency pass: ensure every row for the same ticker shares the exact same canonical full name
+  const canonicalByTicker = new Map<string, string>();
+  trades.forEach((t) => {
+    const sym = t.ticker.toUpperCase();
+    if (!looksLikeTicker(sym)) return;
+    if (
+      t.stockName &&
+      t.stockName.toUpperCase() !== sym &&
+      !looksLikeTicker(t.stockName) &&
+      !canonicalByTicker.has(sym)
+    ) {
+      canonicalByTicker.set(sym, normalizeStockName(t.stockName));
+    }
+  });
+  trades.forEach((t) => {
+    const sym = t.ticker.toUpperCase();
+    const unified = canonicalByTicker.get(sym);
+    if (unified) {
+      t.stockName = unified;
+    }
+  });
 
   return {
     trades,
@@ -732,22 +830,41 @@ export async function readTradesFromSheet(
 function buildRowValues(trade: Omit<Trade, 'rowIndex'>, columnMap: ColumnMapping): (string | number)[] {
   const indices = [
     columnMap.date,
-    columnMap.ticker,
     columnMap.type,
     columnMap.shares,
     columnMap.price,
     columnMap.fees,
     columnMap.notes,
   ];
+  if (columnMap.stockName !== undefined && columnMap.stockName >= 0) indices.push(columnMap.stockName);
+  if (columnMap.ticker >= 0) indices.push(columnMap.ticker);
   if (columnMap.priceSek !== undefined) indices.push(columnMap.priceSek);
   if (columnMap.currency !== undefined) indices.push(columnMap.currency);
   if (columnMap.pe !== undefined) indices.push(columnMap.pe);
   if (columnMap.rsi14 !== undefined) indices.push(columnMap.rsi14);
 
+  const cleanTicker = trade.ticker.trim().toUpperCase();
+  const canonicalFullName = resolveCanonicalStockName(cleanTicker, {
+    candidateName: trade.stockName,
+  });
+  if (canonicalFullName && canonicalFullName.toUpperCase() !== cleanTicker) {
+    registerCanonicalStockName(cleanTicker, canonicalFullName);
+  }
+
   const maxIdx = Math.max(...indices);
   const row: (string | number)[] = new Array(maxIdx + 1).fill('');
   row[columnMap.date] = trade.date;
-  row[columnMap.ticker] = trade.ticker.trim().toUpperCase();
+
+  if (columnMap.stockName !== undefined && columnMap.stockName >= 0) {
+    row[columnMap.stockName] = canonicalFullName || cleanTicker;
+  }
+  if (columnMap.ticker >= 0 && columnMap.ticker !== columnMap.stockName) {
+    row[columnMap.ticker] = cleanTicker;
+  } else if (columnMap.stockName === undefined && columnMap.ticker >= 0) {
+    // Fallback if somehow no stockName column exists: still write canonical full name
+    row[columnMap.ticker] = canonicalFullName || cleanTicker;
+  }
+
   row[columnMap.type] = trade.type;
   row[columnMap.shares] = trade.shares;
   row[columnMap.price] = trade.price;
