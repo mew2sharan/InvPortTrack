@@ -5,6 +5,7 @@ import {
   Bell,
   Briefcase,
   DollarSign,
+  Eye,
   FilePlus2,
   FileSpreadsheet,
   LayoutDashboard,
@@ -31,6 +32,8 @@ import {
   PriceAlertRule,
   SheetTabInfo,
   Trade,
+  WatchlistAssetType,
+  WatchlistItem,
 } from './types/portfolio';
 import { clearAccessToken, googleSignIn, initAuth, logout } from './services/auth';
 import {
@@ -79,6 +82,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { SheetSelectorView } from './components/SheetSelectorView';
 import { OverviewSection } from './components/OverviewSection';
 import { HoldingsView } from './components/HoldingsView';
+import { WatchlistView } from './components/WatchlistView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { TransactionsView } from './components/TransactionsView';
 import { DividendHistoryView } from './components/DividendHistoryView';
@@ -95,10 +99,12 @@ const STORAGE_THEME_KEY = 'meridian_theme';
 const STORAGE_SHEET_KEY = 'meridian_last_sheet';
 const STORAGE_ALERT_RULES_KEY = 'meridian_alert_rules';
 const STORAGE_ALERT_PREFS_KEY = 'meridian_alert_prefs';
+const STORAGE_WATCHLIST_KEY = 'meridian_watchlist_v1';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'holdings', label: 'Holdings', icon: Briefcase },
+  { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'trends', label: 'Market Trends', icon: TrendingUp },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'dividends', label: 'Dividend History', icon: DollarSign },
@@ -227,6 +233,13 @@ export default function App() {
     } catch {}
     return [];
   });
+  const [watchlistItems, setWatchlistItems] = useState<WatchlistItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_WATCHLIST_KEY);
+      if (raw) return JSON.parse(raw) as WatchlistItem[];
+    } catch {}
+    return [];
+  });
   const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
   const [alertPrefillTicker, setAlertPrefillTicker] = useState<string>('');
 
@@ -240,7 +253,7 @@ export default function App() {
     }, 6000);
   }, []);
 
-  // Persist non-sensitive alert prefs & rules
+  // Persist non-sensitive alert prefs, rules, and watchlist
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -255,6 +268,12 @@ export default function App() {
       localStorage.setItem(STORAGE_ALERT_RULES_KEY, JSON.stringify(alertRules));
     } catch {}
   }, [alertRules]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_WATCHLIST_KEY, JSON.stringify(watchlistItems));
+    } catch {}
+  }, [watchlistItems]);
 
   // Firebase Auth initialization
   useEffect(() => {
@@ -1573,6 +1592,57 @@ export default function App() {
               onOpenNewFundTrade={handleOpenNewFundTrade}
               onEditFundRecord={handleOpenEditFundRecord}
               onDeleteFundRecord={handleRequestDeleteFundRecord}
+            />
+          )}
+
+          {activeNav === 'watchlist' && (
+            <WatchlistView
+              items={watchlistItems}
+              trades={trades}
+              darkMode={darkMode}
+              onAddItem={(item) => {
+                const sym = item.ticker.trim().toUpperCase();
+                if (watchlistItems.some((w) => w.ticker.toUpperCase() === sym)) return;
+                const next: WatchlistItem = {
+                  ...item,
+                  ticker: sym,
+                  id: `${sym}-${Date.now()}`,
+                  addedAt: Date.now(),
+                };
+                setWatchlistItems((prev) => [next, ...prev]);
+                pushToast('Added to Watchlist', `${next.name} (${sym}) is now being tracked.`, 'info');
+                void fetchMarketQuotes([sym], { forceLive: true }).then((res) => {
+                  const q = res.quotes[sym];
+                  if (q && res.sources[sym] !== 'fallback') {
+                    setQuotes((prev) => ({ ...prev, [sym]: q }));
+                  }
+                });
+              }}
+              onRemoveItem={(id) => {
+                const removed = watchlistItems.find((w) => w.id === id);
+                setWatchlistItems((prev) => prev.filter((w) => w.id !== id));
+                if (removed) {
+                  pushToast('Removed from Watchlist', `${removed.name} (${removed.ticker}) removed.`, 'info');
+                }
+              }}
+              onInspectTicker={(sym) => {
+                setSelectedTrendSymbol(sym);
+                setInspectToken((n) => n + 1);
+                setActiveNav('trends');
+              }}
+              onTradeTicker={(sym, assetType: WatchlistAssetType) => {
+                if (assetType === 'MUTUAL_FUND') {
+                  handleOpenNewFundTrade('MUTUAL_FUND', sym);
+                } else if (assetType === 'ETF') {
+                  handleOpenNewFundTrade('ETF', sym);
+                } else {
+                  handleOpenNewTrade(sym);
+                }
+              }}
+              onCreateAlertForTicker={(sym) => {
+                setAlertPrefillTicker(sym);
+                setActiveNav('alerts');
+              }}
             />
           )}
 

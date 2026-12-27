@@ -1,0 +1,1045 @@
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  ChartRange,
+  MarketChartData,
+  TickerSearchResult,
+  Trade,
+  WatchlistAssetType,
+  WatchlistItem,
+  WatchlistMetrics,
+} from '../types/portfolio';
+import {
+  fetchMarketChart,
+  fetchWatchlistMetrics,
+  QuoteSource,
+  searchMarketTickers,
+} from '../services/marketApi';
+import { formatCurrency, formatPercent } from '../utils/portfolioMath';
+import {
+  registerCanonicalStockName,
+  resolveCanonicalStockName,
+} from '../utils/stockNameResolver';
+import { StockTechnicalChart } from './StockTechnicalChart';
+
+interface WatchlistViewProps {
+  items: WatchlistItem[];
+  trades: Trade[];
+  darkMode: boolean;
+  onAddItem: (item: Omit<WatchlistItem, 'id' | 'addedAt'>) => void;
+  onRemoveItem: (id: string) => void;
+  onInspectTicker: (symbol: string) => void;
+  onTradeTicker: (symbol: string, assetType: WatchlistAssetType) => void;
+  onCreateAlertForTicker: (symbol: string) => void;
+}
+
+type SortKey =
+  | 'name'
+  | 'price'
+  | 'changePercent'
+  | 'sma50'
+  | 'sma200'
+  | 'rsi14'
+  | 'pe'
+  | 'netDebt'
+  | 'debtToEbitda';
+
+type FilterTab = 'ALL' | WatchlistAssetType;
+
+const QUICK_SUGGESTIONS: Array<{
+  ticker: string;
+  name: string;
+  assetType: WatchlistAssetType;
+  exchange: string;
+}> = [
+  { ticker: 'AAPL', name: 'Apple Inc.', assetType: 'STOCK', exchange: 'NASDAQ' },
+  { ticker: 'INVE-B.ST', name: 'Investor AB ser. B', assetType: 'STOCK', exchange: 'STO' },
+  { ticker: 'MSFT', name: 'Microsoft Corporation', assetType: 'STOCK', exchange: 'NASDAQ' },
+  { ticker: 'NOVO-B.CO', name: 'Novo Nordisk A/S', assetType: 'STOCK', exchange: 'CPH' },
+  { ticker: 'VOO', name: 'Vanguard S&P 500 ETF', assetType: 'ETF', exchange: 'ARCA' },
+  { ticker: 'QQQ', name: 'Invesco QQQ Trust', assetType: 'ETF', exchange: 'NASDAQ' },
+];
+
+const CHART_RANGES: Array<{ value: ChartRange; label: string }> = [
+  { value: '1mo', label: '1M' },
+  { value: '3mo', label: '3M' },
+  { value: '6mo', label: '6M' },
+  { value: '1y', label: '1Y' },
+  { value: '5y', label: '5Y' },
+];
+
+function mapQuoteTypeToAssetType(quoteType?: string): WatchlistAssetType {
+  const t = String(quoteType || '').toUpperCase();
+  if (t.includes('MUTUAL')) return 'MUTUAL_FUND';
+  if (t.includes('ETF')) return 'ETF';
+  return 'STOCK';
+}
+
+function assetTypeLabel(assetType: WatchlistAssetType): string {
+  if (assetType === 'MUTUAL_FUND') return 'FUND';
+  if (assetType === 'ETF') return 'ETF';
+  return 'STOCK';
+}
+
+function formatCompactMoney(value: number | null, currency?: string | null): string {
+  if (value === null || !Number.isFinite(value)) return 'N/A';
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  let formatted = '';
+  if (abs >= 1e12) formatted = `${(abs / 1e12).toFixed(2)}T`;
+  else if (abs >= 1e9) formatted = `${(abs / 1e9).toFixed(2)}B`;
+  else if (abs >= 1e6) formatted = `${(abs / 1e6).toFixed(1)}M`;
+  else if (abs >= 1e3) formatted = `${(abs / 1e3).toFixed(1)}K`;
+  else formatted = abs.toFixed(0);
+
+  const cur = (currency || '').toUpperCase();
+  if (cur === 'USD') return `${sign}$${formatted}`;
+  if (cur === 'EUR') return `${sign}€${formatted}`;
+  if (cur === 'GBP') return `${sign}£${formatted}`;
+  if (cur) return `${sign}${formatted} ${cur}`;
+  return `${sign}${formatted}`;
+}
+
+function formatPriceDelta(price: number, ma: number | null): { text: string; above: boolean } | null {
+  if (ma === null || !(ma > 0) || !(price > 0)) return null;
+  const pct = ((price - ma) / ma) * 100;
+  return {
+    text: `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`,
+    above: pct >= 0,
+  };
+}
+
+function formatTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+export function WatchlistView({
+  items,
+  trades,
+  darkMode,
+  onAddItem,
+  onRemoveItem,
+  onInspectTicker,
+  onTradeTicker,
+  onCreateAlertForTicker,
+}: WatchlistViewProps) {
+  const [query, setQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<TickerSearchResult[]>([]);
+  const [showDropdown, setShowDropdown] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+
+  const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
+  const [tableFilter, setTableFilter] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const [metricsMap, setMetricsMap] = useState<Record<string, WatchlistMetrics>>({});
+  const [metricsSource, setMetricsSource] = useState<QuoteSource | null>(null);
+  const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+
+  const [expandedTicker, setExpandedTicker] = useState<string | null>(null);
+  const [chartRange, setChartRange] = useState<ChartRange>('6mo');
+  const [chartData, setChartData] = useState<MarketChartData | null>(null);
+  const [loadingChart, setLoadingChart] = useState(false);
+
+  const reqIdRef = useRef(0);
+  const symbolsKey = useMemo(
+    () =>
+      Array.from(new Set(items.map((i) => i.ticker.trim().toUpperCase())))
+        .sort()
+        .join(','),
+    [items]
+  );
+
+  const refreshMetrics = useCallback(
+    async (forceLive = false) => {
+      const symbols = symbolsKey ? symbolsKey.split(',').filter(Boolean) : [];
+      if (symbols.length === 0) {
+        setMetricsMap({});
+        setMetricsSource(null);
+        setLastFetchedAt(null);
+        return;
+      }
+
+      const reqId = ++reqIdRef.current;
+      setLoadingMetrics(true);
+      try {
+        const res = await fetchWatchlistMetrics(symbols, { forceLive });
+        if (reqId !== reqIdRef.current) return;
+        setMetricsMap((prev) => ({ ...prev, ...res.metrics }));
+        setMetricsSource(res.source);
+        setLastFetchedAt(res.fetchedAt);
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setLoadingMetrics(false);
+        }
+      }
+    },
+    [symbolsKey]
+  );
+
+  // Initial fetch & whenever watchlist items change
+  useEffect(() => {
+    void refreshMetrics(false);
+  }, [refreshMetrics]);
+
+  // Auto-refresh live metrics every 60s while viewing Watchlist
+  useEffect(() => {
+    if (!symbolsKey) return;
+    const id = window.setInterval(() => {
+      void refreshMetrics(true);
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [symbolsKey, refreshMetrics]);
+
+  // Autocomplete search for Stocks, ETFs, and Mutual Funds
+  useEffect(() => {
+    const clean = query.trim();
+    if (clean.length < 1) {
+      setSearchResults([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const timer = window.setTimeout(async () => {
+      const results = await searchMarketTickers(clean).catch(() => []);
+      setSearchResults(results);
+      setSearching(false);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  // Load inline chart when a row is expanded
+  useEffect(() => {
+    if (!expandedTicker) {
+      setChartData(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingChart(true);
+    fetchMarketChart(expandedTicker, chartRange)
+      .then((data) => {
+        if (!cancelled) setChartData(data);
+      })
+      .catch(() => {
+        if (!cancelled) setChartData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingChart(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expandedTicker, chartRange]);
+
+  const handleSelectSuggestion = (item: {
+    ticker: string;
+    name: string;
+    assetType: WatchlistAssetType;
+    exchange?: string;
+  }) => {
+    const sym = item.ticker.trim().toUpperCase();
+    if (!sym) return;
+    if (items.some((existing) => existing.ticker.toUpperCase() === sym)) {
+      setAddError(`${sym} is already in your watchlist.`);
+      setShowDropdown(false);
+      return;
+    }
+
+    const canonicalName = resolveCanonicalStockName(sym, {
+      candidateName: item.name,
+      existingTrades: trades,
+    });
+    if (canonicalName && canonicalName.toUpperCase() !== sym) {
+      registerCanonicalStockName(sym, canonicalName);
+    }
+
+    setAddError(null);
+    setQuery('');
+    setSearchResults([]);
+    setShowDropdown(false);
+    onAddItem({
+      ticker: sym,
+      name: canonicalName || item.name || sym,
+      assetType: item.assetType,
+      exchange: item.exchange,
+    });
+  };
+
+  const handleManualAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddError(null);
+    const raw = query.trim();
+    if (!raw) return;
+
+    // If there's an exact match or top search result, use it; otherwise allow raw ticker
+    const upper = raw.toUpperCase();
+    const exactMatch =
+      searchResults.find((r) => r.symbol.toUpperCase() === upper) || searchResults[0];
+
+    if (exactMatch && (exactMatch.symbol.toUpperCase() === upper || !/^[A-Z0-9.^=-]{1,16}$/.test(upper))) {
+      handleSelectSuggestion({
+        ticker: exactMatch.symbol,
+        name: exactMatch.name,
+        assetType: mapQuoteTypeToAssetType(exactMatch.type),
+        exchange: exactMatch.exchange,
+      });
+      return;
+    }
+
+    if (!/^[A-Z0-9.^=-]{1,16}$/.test(upper)) {
+      // Search synchronously if user pressed Enter quickly before debounce finished
+      const hits = await searchMarketTickers(raw).catch(() => []);
+      if (hits.length > 0) {
+        const best = hits[0];
+        handleSelectSuggestion({
+          ticker: best.symbol,
+          name: best.name,
+          assetType: mapQuoteTypeToAssetType(best.type),
+          exchange: best.exchange,
+        });
+        return;
+      }
+      setAddError('No matching stock, ETF, or mutual fund found. Try a ticker symbol like AAPL or VOO.');
+      return;
+    }
+
+    handleSelectSuggestion({
+      ticker: upper,
+      name: upper,
+      assetType: 'STOCK',
+    });
+  };
+
+  const handleSort = (nextKey: SortKey) => {
+    if (sortKey === nextKey) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(nextKey);
+      setSortDir(nextKey === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="ml-1 inline h-3 w-3 opacity-40" />;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
+    ) : (
+      <ArrowDown className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
+    );
+  };
+
+  const rows = useMemo(() => {
+    const q = tableFilter.trim().toLowerCase();
+    const mapped = items
+      .filter((item) => filterTab === 'ALL' || item.assetType === filterTab)
+      .map((item) => {
+        const m = metricsMap[item.ticker.toUpperCase()];
+        const displayName = m?.name && m.name !== item.ticker ? m.name : item.name;
+        return { item, m, displayName };
+      })
+      .filter(({ item, displayName }) => {
+        if (!q) return true;
+        return (
+          item.ticker.toLowerCase().includes(q) ||
+          displayName.toLowerCase().includes(q) ||
+          (item.exchange || '').toLowerCase().includes(q)
+        );
+      });
+
+    mapped.sort((a, b) => {
+      const mul = sortDir === 'asc' ? 1 : -1;
+      if (sortKey === 'name') {
+        return a.displayName.localeCompare(b.displayName) * mul;
+      }
+      const getVal = (row: typeof a): number | null => {
+        const m = row.m;
+        if (!m) return null;
+        if (sortKey === 'price') return m.price;
+        if (sortKey === 'changePercent') return m.changePercent;
+        if (sortKey === 'sma50') return m.sma50;
+        if (sortKey === 'sma200') return m.sma200;
+        if (sortKey === 'rsi14') return m.rsi14;
+        if (sortKey === 'pe') return m.pe;
+        if (sortKey === 'netDebt') return m.netDebt;
+        if (sortKey === 'debtToEbitda') return m.debtToEbitda;
+        return null;
+      };
+      const av = getVal(a);
+      const bv = getVal(b);
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1; // keep N/A rows at bottom regardless of sort dir
+      if (bv === null) return -1;
+      return (av - bv) * mul;
+    });
+
+    return mapped;
+  }, [items, metricsMap, filterTab, tableFilter, sortKey, sortDir]);
+
+  const counts = useMemo(() => {
+    let stocks = 0;
+    let etfs = 0;
+    let funds = 0;
+    let aboveSma50 = 0;
+    let aboveSma200 = 0;
+    let oversold = 0;
+    let overbought = 0;
+    const peValues: number[] = [];
+
+    items.forEach((item) => {
+      if (item.assetType === 'ETF') etfs += 1;
+      else if (item.assetType === 'MUTUAL_FUND') funds += 1;
+      else stocks += 1;
+
+      const m = metricsMap[item.ticker.toUpperCase()];
+      if (!m) return;
+      if (m.sma50 !== null && m.price >= m.sma50) aboveSma50 += 1;
+      if (m.sma200 !== null && m.price >= m.sma200) aboveSma200 += 1;
+      if (m.rsi14 !== null && m.rsi14 <= 30) oversold += 1;
+      if (m.rsi14 !== null && m.rsi14 >= 70) overbought += 1;
+      if (m.pe !== null && m.pe > 0) peValues.push(m.pe);
+    });
+
+    const avgPe =
+      peValues.length > 0
+        ? peValues.reduce((acc, v) => acc + v, 0) / peValues.length
+        : null;
+
+    return { stocks, etfs, funds, aboveSma50, aboveSma200, oversold, overbought, avgPe };
+  }, [items, metricsMap]);
+
+  return (
+    <div className="space-y-6">
+      {/* Add to Watchlist Search Bar */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              Track Stocks, ETFs & Mutual Funds
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Monitor live price, SMA50, SMA200, RSI14, P/E ratio, Net Debt, and Debt/EBITDA in one view.
+              {metricsSource === 'live' && lastFetchedAt && (
+                <span className="ml-2 font-mono text-emerald-600 dark:text-emerald-400">
+                  Live · {formatTime(lastFetchedAt)}
+                </span>
+              )}
+              {metricsSource === 'snapshot' && lastFetchedAt && (
+                <span className="ml-2 font-mono text-amber-600 dark:text-amber-400">
+                  Snapshot · {formatTime(lastFetchedAt)}
+                </span>
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <form onSubmit={handleManualAdd} className="relative flex items-center gap-2">
+              <div className="relative w-72 sm:w-80">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={query}
+                  onFocus={() => setShowDropdown(true)}
+                  onBlur={() => window.setTimeout(() => setShowDropdown(false), 180)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setAddError(null);
+                    setShowDropdown(true);
+                  }}
+                  placeholder="Search stock, ETF, or fund (e.g. AAPL, VOO)..."
+                  autoComplete="off"
+                  className="w-full rounded-md border border-slate-300 bg-white py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+
+                {showDropdown && (searchResults.length > 0 || searching) && (
+                  <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                    {searching && searchResults.length === 0 ? (
+                      <div className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                        Searching global markets...
+                      </div>
+                    ) : (
+                      searchResults.map((res) => {
+                        const aType = mapQuoteTypeToAssetType(res.type);
+                        const exists = items.some(
+                          (it) => it.ticker.toUpperCase() === res.symbol.toUpperCase()
+                        );
+                        return (
+                          <button
+                            key={`${res.symbol}-${res.exchange}`}
+                            type="button"
+                            disabled={exists}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectSuggestion({
+                                ticker: res.symbol,
+                                name: res.name,
+                                assetType: aType,
+                                exchange: res.exchange,
+                              });
+                            }}
+                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-slate-900 dark:text-slate-100">
+                                {res.name}
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-400">
+                                {res.symbol} · {assetTypeLabel(aType)}
+                                {res.exchange ? ` · ${res.exchange}` : ''}
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                              {exists ? 'Added' : '+ Add'}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={!query.trim()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => void refreshMetrics(true)}
+              disabled={loadingMetrics || items.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingMetrics ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {addError && (
+          <div className="mt-3 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
+            {addError}
+          </div>
+        )}
+
+        {/* Summary KPI Strip */}
+        {items.length > 0 && (
+          <div className="mt-5 grid grid-cols-2 gap-4 border-t border-slate-200 pt-4 sm:grid-cols-4 dark:border-slate-800">
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Watched Instruments
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-white">
+                {items.length}
+              </div>
+              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {counts.stocks} stock · {counts.etfs} ETF · {counts.funds} fund
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Above Moving Averages
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-white">
+                {counts.aboveSma50} / {counts.aboveSma200}
+              </div>
+              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                above SMA50 / SMA200
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                RSI14 Extremes
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-white">
+                <span className="text-emerald-600 dark:text-emerald-400">{counts.oversold}</span>
+                <span className="mx-1.5 text-slate-400">/</span>
+                <span className="text-rose-600 dark:text-rose-400">{counts.overbought}</span>
+              </div>
+              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                oversold (≤30) / overbought (≥70)
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Average P/E Ratio
+              </div>
+              <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-white">
+                {counts.avgPe !== null ? counts.avgPe.toFixed(1) : 'N/A'}
+              </div>
+              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                across items with P/E
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Main Watchlist Table */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+            {(
+              [
+                { id: 'ALL', label: `All (${items.length})` },
+                { id: 'STOCK', label: `Stocks (${counts.stocks})` },
+                { id: 'ETF', label: `ETFs (${counts.etfs})` },
+                { id: 'MUTUAL_FUND', label: `Mutual Funds (${counts.funds})` },
+              ] as Array<{ id: FilterTab; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterTab(tab.id)}
+                className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  filterTab === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={tableFilter}
+              onChange={(e) => setTableFilter(e.target.value)}
+              placeholder="Filter watchlist..."
+              className="w-48 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            />
+          </div>
+        </div>
+
+        {items.length === 0 ? (
+          <div className="px-5 py-14 text-center">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              Your watchlist is empty
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Search above to add any stock, ETF, or mutual fund, or start with a popular pick:
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              {QUICK_SUGGESTIONS.map((s) => (
+                <button
+                  key={s.ticker}
+                  type="button"
+                  onClick={() => handleSelectSuggestion(s)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-600 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-400"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span className="font-mono">{s.ticker}</span>
+                  <span className="text-slate-400">·</span>
+                  <span>{s.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+            No watchlist entries match your active filter.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="px-5 py-3 font-medium">
+                    <button type="button" onClick={() => handleSort('name')} className="hover:text-slate-900 dark:hover:text-white">
+                      Instrument {renderSortIcon('name')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
+                      Live Price {renderSortIcon('price')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('sma50')} className="hover:text-slate-900 dark:hover:text-white">
+                      SMA50 {renderSortIcon('sma50')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('sma200')} className="hover:text-slate-900 dark:hover:text-white">
+                      SMA200 {renderSortIcon('sma200')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('rsi14')} className="hover:text-slate-900 dark:hover:text-white">
+                      RSI14 {renderSortIcon('rsi14')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('pe')} className="hover:text-slate-900 dark:hover:text-white">
+                      P/E {renderSortIcon('pe')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
+                      Net Debt {renderSortIcon('netDebt')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-3 text-right font-medium">
+                    <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
+                      Debt/EBITDA {renderSortIcon('debtToEbitda')}
+                    </button>
+                  </th>
+                  <th className="px-5 py-3 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {rows.map(({ item, m, displayName }) => {
+                  const sym = item.ticker.toUpperCase();
+                  const currency = m?.currency || item.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD');
+                  const finCurrency = m?.financialCurrency || currency;
+                  const isExpanded = expandedTicker === sym;
+                  const sma50Delta = m ? formatPriceDelta(m.price, m.sma50) : null;
+                  const sma200Delta = m ? formatPriceDelta(m.price, m.sma200) : null;
+                  const isLoadingRow = loadingMetrics && !m;
+
+                  const peTitle =
+                    m && (m.trailingPE !== null || m.forwardPE !== null)
+                      ? `Trailing P/E: ${m.trailingPE ?? 'N/A'} · Forward P/E: ${m.forwardPE ?? 'N/A'}`
+                      : 'P/E ratio unavailable';
+                  const netDebtTitle =
+                    m && m.totalDebt !== null && m.totalCash !== null
+                      ? `Total Debt: ${formatCompactMoney(m.totalDebt, finCurrency)} · Cash: ${formatCompactMoney(m.totalCash, finCurrency)} · Net Debt: ${formatCompactMoney(m.netDebt, finCurrency)}`
+                      : 'Balance sheet data unavailable (typical for ETFs & mutual funds)';
+                  const debtEbitdaTitle =
+                    m && m.debtToEbitda !== null
+                      ? `Total Debt / EBITDA: ${m.debtToEbitda.toFixed(2)}x · Net Debt / EBITDA: ${m.netDebtToEbitda !== null ? `${m.netDebtToEbitda.toFixed(2)}x` : 'N/A'} · EBITDA: ${formatCompactMoney(m.ebitda, finCurrency)}`
+                      : 'Debt/EBITDA unavailable (typical for ETFs, mutual funds, or negative EBITDA)';
+
+                  return (
+                    <Fragment key={item.id}>
+                      <tr
+                        className={`transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40 ${
+                          isExpanded ? 'bg-slate-50/60 dark:bg-slate-900/50' : ''
+                        }`}
+                      >
+                        <td className="px-5 py-3">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedTicker(isExpanded ? null : sym)}
+                            className="flex items-center gap-2 text-left group"
+                          >
+                            <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="max-w-[210px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                {displayName}
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-400">
+                                {sym} · {assetTypeLabel(item.assetType)} · {currency}
+                              </div>
+                            </div>
+                          </button>
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m ? (
+                            <>
+                              <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                                {formatCurrency(m.price, currency)}
+                              </div>
+                              <div
+                                className={`text-[10px] ${
+                                  m.changePercent >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {formatPercent(m.changePercent)}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
+                            <>
+                              <div className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma50, currency)}
+                              </div>
+                              {sma50Delta && (
+                                <div
+                                  className={`text-[10px] ${
+                                    sma50Delta.above
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {sma50Delta.text}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
+                            <>
+                              <div className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma200, currency)}
+                              </div>
+                              {sma200Delta && (
+                                <div
+                                  className={`text-[10px] ${
+                                    sma200Delta.above
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {sma200Delta.text}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right font-mono tabular-nums">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
+                            <span
+                              className={`text-xs ${
+                                m.rsi14 >= 70
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : m.rsi14 <= 30
+                                    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {m.rsi14.toFixed(1)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td
+                          className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300"
+                          title={peTitle}
+                        >
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.pe !== null && m?.pe !== undefined ? (
+                            m.pe.toFixed(2)
+                          ) : (
+                            <span className="text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td
+                          className="px-3 py-3 text-right font-mono text-xs tabular-nums"
+                          title={netDebtTitle}
+                        >
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.netDebt !== null && m?.netDebt !== undefined ? (
+                            <span
+                              className={
+                                m.netDebt < 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }
+                            >
+                              {formatCompactMoney(m.netDebt, finCurrency)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td
+                          className="px-3 py-3 text-right font-mono text-xs tabular-nums"
+                          title={debtEbitdaTitle}
+                        >
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.debtToEbitda !== null && m?.debtToEbitda !== undefined ? (
+                            <span
+                              className={
+                                m.debtToEbitda >= 4.5
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : m.debtToEbitda >= 3
+                                    ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }
+                            >
+                              {m.debtToEbitda.toFixed(2)}x
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">N/A</span>
+                          )}
+                        </td>
+
+                        <td className="px-5 py-3 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onInspectTicker(sym)}
+                              title={`Open ${sym} in Market Trends`}
+                              aria-label={`Open ${sym} chart`}
+                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"
+                            >
+                              <TrendingUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCreateAlertForTicker(sym)}
+                              title={`Create price alert for ${sym}`}
+                              aria-label={`Alert ${sym}`}
+                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onTradeTicker(sym, item.assetType)}
+                              title={`Log buy/sell for ${sym}`}
+                              aria-label={`Trade ${sym}`}
+                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (expandedTicker === sym) setExpandedTicker(null);
+                                onRemoveItem(item.id);
+                              }}
+                              title={`Remove ${sym} from watchlist`}
+                              aria-label={`Remove ${sym}`}
+                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr>
+                          <td
+                            colSpan={9}
+                            className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
+                          >
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex flex-wrap items-center gap-4 text-xs">
+                                <span className="font-semibold text-slate-900 dark:text-white">
+                                  {displayName} ({sym})
+                                </span>
+                                {m && m.totalDebt !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    Total Debt: {formatCompactMoney(m.totalDebt, finCurrency)}
+                                  </span>
+                                )}
+                                {m && m.totalCash !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    Cash: {formatCompactMoney(m.totalCash, finCurrency)}
+                                  </span>
+                                )}
+                                {m && m.ebitda !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    EBITDA: {formatCompactMoney(m.ebitda, finCurrency)}
+                                  </span>
+                                )}
+                                {m && m.netDebtToEbitda !== null && (
+                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    Net Debt/EBITDA: {m.netDebtToEbitda.toFixed(2)}x
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 rounded-md bg-slate-200/70 p-0.5 dark:bg-slate-900">
+                                {CHART_RANGES.map((r) => (
+                                  <button
+                                    key={r.value}
+                                    type="button"
+                                    onClick={() => setChartRange(r.value)}
+                                    className={`rounded px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
+                                      chartRange === r.value
+                                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {r.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {loadingChart ? (
+                              <div className="h-[260px] animate-pulse rounded-md bg-slate-200/60 dark:bg-slate-900" />
+                            ) : chartData && chartData.points.length > 0 ? (
+                              <StockTechnicalChart
+                                chartData={chartData}
+                                trades={trades.filter((t) => t.ticker.toUpperCase() === sym)}
+                                darkMode={darkMode}
+                                priceHeight={240}
+                                showVolume={false}
+                                showRsiPanel
+                                showMacdPanel={false}
+                              />
+                            ) : (
+                              <div className="rounded-md border border-slate-200 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                Historical chart data unavailable for {sym}.
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,4 +1,12 @@
-import { ChartRange, DividendInfo, MarketChartData, MarketQuote, TickerSearchResult, TradeLiveMetrics } from '../types/portfolio';
+import {
+  ChartRange,
+  DividendInfo,
+  MarketChartData,
+  MarketQuote,
+  TickerSearchResult,
+  TradeLiveMetrics,
+  WatchlistMetrics,
+} from '../types/portfolio';
 
 // Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
@@ -376,6 +384,126 @@ export async function fetchLiveTradeMetrics(
     fetchedAt: now,
     source: chart ? 'snapshot' : 'fallback',
   };
+}
+
+export async function fetchWatchlistMetrics(
+  symbols: string[],
+  options?: { forceLive?: boolean }
+): Promise<{
+  metrics: Record<string, WatchlistMetrics>;
+  fetchedAt: number;
+  source: QuoteSource;
+}> {
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  const now = Date.now();
+  if (unique.length === 0) {
+    return { metrics: {}, fetchedAt: now, source: 'live' };
+  }
+
+  const forceLive = Boolean(options?.forceLive);
+  const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+  const metrics: Record<string, WatchlistMetrics> = {};
+  let fetchedAt = now;
+
+  if (!isGitHubPages) {
+    try {
+      const qs = new URLSearchParams({ symbols: unique.join(',') });
+      if (forceLive) {
+        qs.set('fresh', '1');
+        qs.set('_', String(now));
+      }
+      const res = await fetch(`/api/market/watchlist?${qs.toString()}`, {
+        cache: forceLive ? 'no-store' : 'default',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          metrics?: Record<string, WatchlistMetrics>;
+          fetchedAt?: number;
+        };
+        if (data?.metrics) {
+          fetchedAt = data.fetchedAt || now;
+          Object.entries(data.metrics).forEach(([sym, item]) => {
+            metrics[sym.toUpperCase()] = { ...item, source: 'live' };
+          });
+          if (unique.every((s) => Boolean(metrics[s]))) {
+            return { metrics, fetchedAt, source: 'live' };
+          }
+        }
+      }
+    } catch {
+      // Fall through to snapshot fallback for missing symbols
+    }
+  }
+
+  const missing = unique.filter((s) => !metrics[s]);
+  await Promise.all(
+    missing.map(async (sym) => {
+      const chart = await fetchMarketChart(sym, '1y').catch(() => null);
+      if (chart && chart.points.length > 0) {
+        metrics[sym] = {
+          symbol: sym,
+          name: chart.name,
+          currency: normalizeCurrency(chart.currency),
+          exchange: chart.exchange,
+          price: chart.price,
+          previousClose: chart.previousClose,
+          change: chart.change,
+          changePercent: chart.changePercent,
+          sma50: chart.latestSma50 !== null ? Number(chart.latestSma50.toFixed(2)) : null,
+          sma200: chart.latestSma200 !== null ? Number(chart.latestSma200.toFixed(2)) : null,
+          rsi14: chart.latestRsi14 !== null ? Number(chart.latestRsi14.toFixed(2)) : null,
+          pe: null,
+          trailingPE: null,
+          forwardPE: null,
+          netDebt: null,
+          totalDebt: null,
+          totalCash: null,
+          ebitda: null,
+          debtToEbitda: null,
+          netDebtToEbitda: null,
+          financialCurrency: null,
+          fetchedAt: now,
+          source: 'snapshot',
+        };
+      } else {
+        const fb = generateFallbackQuote(sym);
+        metrics[sym] = {
+          symbol: sym,
+          name: fb.name,
+          currency: fb.currency,
+          exchange: fb.exchange,
+          price: fb.price,
+          previousClose: fb.previousClose,
+          change: 0,
+          changePercent: 0,
+          sma50: null,
+          sma200: null,
+          rsi14: null,
+          pe: null,
+          trailingPE: null,
+          forwardPE: null,
+          netDebt: null,
+          totalDebt: null,
+          totalCash: null,
+          ebitda: null,
+          debtToEbitda: null,
+          netDebtToEbitda: null,
+          financialCurrency: null,
+          fetchedAt: now,
+          source: 'fallback',
+        };
+      }
+    })
+  );
+
+  const sources = Object.values(metrics).map((m) => m.source);
+  const overall: QuoteSource = sources.every((s) => s === 'live')
+    ? 'live'
+    : sources.some((s) => s === 'live' || s === 'snapshot')
+      ? 'snapshot'
+      : 'fallback';
+
+  return { metrics, fetchedAt, source: overall };
 }
 
 export function computeTechnicalIndicators(closes: number[]): {

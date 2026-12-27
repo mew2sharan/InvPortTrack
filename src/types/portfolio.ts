@@ -323,9 +323,49 @@ export interface FundPortfolioSummary {
   tradesCount: number;
 }
 
+export type WatchlistAssetType = 'STOCK' | 'ETF' | 'MUTUAL_FUND';
+
+export interface WatchlistItem {
+  id: string;
+  ticker: string;
+  name: string;
+  assetType: WatchlistAssetType;
+  exchange?: string;
+  currency?: string;
+  addedAt: number;
+  notes?: string;
+}
+
+export interface WatchlistMetrics {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchange: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  sma50: number | null;
+  sma200: number | null;
+  rsi14: number | null;
+  pe: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  netDebt: number | null;
+  totalDebt: number | null;
+  totalCash: number | null;
+  ebitda: number | null;
+  debtToEbitda: number | null;
+  netDebtToEbitda: number | null;
+  financialCurrency: string | null;
+  fetchedAt: number;
+  source: 'live' | 'snapshot' | 'fallback';
+}
+
 export type NavSection =
   | 'overview'
   | 'holdings'
+  | 'watchlist'
   | 'trends'
   | 'transactions'
   | 'dividends'

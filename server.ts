@@ -587,6 +587,131 @@ async function getYahooCrumb(forceRefresh = false): Promise<{ cookie: string; cr
   }
 }
 
+interface YahooFundamentals {
+  trailingPE: number | null;
+  forwardPE: number | null;
+  fiftyDayAverage: number | null;
+  twoHundredDayAverage: number | null;
+  totalDebt: number | null;
+  totalCash: number | null;
+  ebitda: number | null;
+  netDebt: number | null;
+  debtToEbitda: number | null;
+  netDebtToEbitda: number | null;
+  financialCurrency: string | null;
+}
+
+const fundamentalsCache = new Map<string, { data: YahooFundamentals; expiresAt: number }>();
+
+const EMPTY_FUNDAMENTALS: YahooFundamentals = {
+  trailingPE: null,
+  forwardPE: null,
+  fiftyDayAverage: null,
+  twoHundredDayAverage: null,
+  totalDebt: null,
+  totalCash: null,
+  ebitda: null,
+  netDebt: null,
+  debtToEbitda: null,
+  netDebtToEbitda: null,
+  financialCurrency: null,
+};
+
+function toFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw && typeof raw === 'object' && 'raw' in raw) {
+    const val = (raw as { raw?: unknown }).raw;
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<YahooFundamentals> {
+  const now = Date.now();
+  if (!fresh) {
+    const cached = fundamentalsCache.get(symbol);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+  }
+
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const auth = await getYahooCrumb(attempt === 1);
+    if (!auth) break;
+    try {
+      const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
+        symbol
+      )}?modules=financialData,summaryDetail,defaultKeyStatistics&crumb=${encodeURIComponent(
+        auth.crumb
+      )}`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': ua, Cookie: auth.cookie, Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (res.status === 401 || res.status === 403) {
+        continue; // retry once with refreshed cookie+crumb
+      }
+      if (!res.ok) break;
+      const json = (await res.json()) as any;
+      const result = json?.quoteSummary?.result?.[0];
+      if (!result) {
+        fundamentalsCache.set(symbol, { data: { ...EMPTY_FUNDAMENTALS }, expiresAt: now + 60 * 1000 });
+        return { ...EMPTY_FUNDAMENTALS };
+      }
+
+      const fin = result.financialData || {};
+      const detail = result.summaryDetail || {};
+
+      const trailingPERaw = toFiniteNumber(detail.trailingPE);
+      const forwardPERaw = toFiniteNumber(detail.forwardPE);
+      const fiftyRaw = toFiniteNumber(detail.fiftyDayAverage);
+      const twoHundredRaw = toFiniteNumber(detail.twoHundredDayAverage);
+      const totalDebt = toFiniteNumber(fin.totalDebt);
+      const totalCash = toFiniteNumber(fin.totalCash);
+      const ebitda = toFiniteNumber(fin.ebitda);
+      const financialCurrency =
+        typeof fin.financialCurrency === 'string' && fin.financialCurrency.trim()
+          ? normalizeCurrency(fin.financialCurrency)
+          : null;
+
+      const netDebt =
+        totalDebt !== null && totalCash !== null ? Number((totalDebt - totalCash).toFixed(0)) : null;
+      const debtToEbitda =
+        totalDebt !== null && ebitda !== null && ebitda > 0
+          ? Number((totalDebt / ebitda).toFixed(2))
+          : null;
+      const netDebtToEbitda =
+        netDebt !== null && ebitda !== null && ebitda > 0
+          ? Number((netDebt / ebitda).toFixed(2))
+          : null;
+
+      const data: YahooFundamentals = {
+        trailingPE: trailingPERaw !== null ? Number(trailingPERaw.toFixed(2)) : null,
+        forwardPE: forwardPERaw !== null ? Number(forwardPERaw.toFixed(2)) : null,
+        fiftyDayAverage: fiftyRaw !== null ? Number(fiftyRaw.toFixed(4)) : null,
+        twoHundredDayAverage: twoHundredRaw !== null ? Number(twoHundredRaw.toFixed(4)) : null,
+        totalDebt,
+        totalCash,
+        ebitda,
+        netDebt,
+        debtToEbitda,
+        netDebtToEbitda,
+        financialCurrency,
+      };
+
+      fundamentalsCache.set(symbol, { data, expiresAt: now + 5 * 60 * 1000 });
+      return data;
+    } catch {
+      break;
+    }
+  }
+
+  return { ...EMPTY_FUNDAMENTALS };
+}
+
 async function fetchYahooFundamentalPe(
   symbol: string,
   fresh = false
@@ -712,6 +837,92 @@ async function createServer() {
       rsi14,
       fetchedAt: Date.now(),
     });
+  });
+
+  app.get('/api/market/watchlist', async (req, res) => {
+    const raw = String(req.query.symbols || '');
+    const parts = raw
+      .split(',')
+      .map(sanitizeSymbol)
+      .filter((s): s is string => Boolean(s));
+    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 25);
+    if (uniqueSymbols.length === 0) {
+      res.json({ metrics: {}, failed: [], fetchedAt: Date.now() });
+      return;
+    }
+
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    const fetchedAt = Date.now();
+
+    const settled = await Promise.all(
+      uniqueSymbols.map(async (sym) => {
+        const [quote, fund, chart] = await Promise.all([
+          fetchYahooQuote(sym, fresh),
+          fetchYahooFundamentals(sym, fresh),
+          fetchYahooChart(sym, '1y'),
+        ]);
+
+        if (!quote && !chart) return null;
+
+        let trailingPE = fund.trailingPE;
+        let forwardPE = fund.forwardPE;
+        if (trailingPE === null && forwardPE === null) {
+          const peFallback = await fetchYahooFundamentalPe(sym, fresh);
+          trailingPE = peFallback.trailingPE;
+          forwardPE = peFallback.forwardPE;
+        }
+
+        const price = quote?.price ?? chart?.price ?? 0;
+        const previousClose = quote?.previousClose ?? chart?.previousClose ?? price;
+        const change = quote?.change ?? chart?.change ?? 0;
+        const changePercent = quote?.changePercent ?? chart?.changePercent ?? 0;
+        const sma50 = fund.fiftyDayAverage ?? chart?.latestSma50 ?? null;
+        const sma200 = fund.twoHundredDayAverage ?? chart?.latestSma200 ?? null;
+        const rsi14 =
+          typeof chart?.latestRsi14 === 'number' && Number.isFinite(chart.latestRsi14)
+            ? Number(chart.latestRsi14.toFixed(2))
+            : null;
+
+        return {
+          symbol: sym,
+          name: quote?.name || chart?.name || sym,
+          currency: normalizeCurrency(quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD')),
+          exchange: quote?.exchange || chart?.exchange || '',
+          price,
+          previousClose,
+          change,
+          changePercent,
+          sma50: sma50 !== null ? Number(sma50.toFixed(2)) : null,
+          sma200: sma200 !== null ? Number(sma200.toFixed(2)) : null,
+          rsi14,
+          pe: trailingPE ?? forwardPE ?? null,
+          trailingPE,
+          forwardPE,
+          netDebt: fund.netDebt,
+          totalDebt: fund.totalDebt,
+          totalCash: fund.totalCash,
+          ebitda: fund.ebitda,
+          debtToEbitda: fund.debtToEbitda,
+          netDebtToEbitda: fund.netDebtToEbitda,
+          financialCurrency: fund.financialCurrency,
+          fetchedAt,
+          source: 'live' as const,
+        };
+      })
+    );
+
+    const metrics: Record<string, any> = {};
+    const failed: string[] = [];
+    uniqueSymbols.forEach((sym, idx) => {
+      const m = settled[idx];
+      if (m) {
+        metrics[sym] = m;
+      } else {
+        failed.push(sym);
+      }
+    });
+
+    res.json({ metrics, failed, fetchedAt });
   });
 
   app.get('/api/market/fx', async (req, res) => {
