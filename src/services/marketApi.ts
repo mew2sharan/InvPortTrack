@@ -49,6 +49,30 @@ interface SnapshotDividendEntry {
   payouts: Array<[string, number]>;
 }
 
+interface SnapshotFundamentalsEntry {
+  sma50?: number | null;
+  sma200?: number | null;
+  pe: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  avgPe: number | null;
+  medianPe: number | null;
+  peHistory: Array<{ year: string; pe: number }>;
+  analystTargetPrice: number | null;
+  analystTargetLow: number | null;
+  analystTargetHigh: number | null;
+  analystTargetMedian: number | null;
+  analystCount: number | null;
+  recommendationKey: string | null;
+  netDebt: number | null;
+  totalDebt: number | null;
+  totalCash: number | null;
+  ebitda: number | null;
+  debtToEbitda: number | null;
+  netDebtToEbitda: number | null;
+  financialCurrency: string | null;
+}
+
 interface SnapshotIndex {
   updatedAt: number;
   updatedIso: string;
@@ -56,6 +80,7 @@ interface SnapshotIndex {
   quotes: Record<string, MarketQuote>;
   availableCharts: Record<string, string>;
   dividends?: Record<string, SnapshotDividendEntry>;
+  fundamentals?: Record<string, SnapshotFundamentalsEntry>;
 }
 
 type CompactRow = [string, number, number, number, number, number]; // [isoDate, open, high, low, close, volume]
@@ -357,10 +382,11 @@ export async function fetchLiveTradeMetrics(
     }
   }
 
-  // Fallback (e.g., static GitHub Pages host): compute RSI14 & FX-to-SEK from snapshot/chart
-  const [chart, fxMap] = await Promise.all([
+  // Fallback (e.g., static GitHub Pages host): compute RSI14, FX-to-SEK & P/E from snapshot/chart
+  const [chart, fxMap, snapshot] = await Promise.all([
     fetchMarketChart(clean, '3mo').catch(() => null),
     fetchFxRates([fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD')]).catch(() => ({ SEK: 1 } as Record<string, number>)),
+    loadSnapshotIndex().catch(() => null),
   ]);
   const currency = normalizeCurrency(chart?.currency || fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD'));
   const fxRates = currency === 'SEK' ? fxMap : await fetchFxRates([currency]).catch(() => fxMap);
@@ -370,6 +396,7 @@ export async function fetchLiveTradeMetrics(
     typeof chart?.latestRsi14 === 'number' && Number.isFinite(chart.latestRsi14)
       ? Number(chart.latestRsi14.toFixed(2))
       : null;
+  const snapFund = snapshot?.fundamentals?.[resolveSnapshotSymbol(clean)];
 
   return {
     symbol: clean,
@@ -377,12 +404,12 @@ export async function fetchLiveTradeMetrics(
     currency,
     fxToSek,
     priceSek: price > 0 ? Number((price * fxToSek).toFixed(2)) : 0,
-    pe: null,
-    trailingPE: null,
-    forwardPE: null,
+    pe: snapFund?.pe ?? null,
+    trailingPE: snapFund?.trailingPE ?? null,
+    forwardPE: snapFund?.forwardPE ?? null,
     rsi14,
     fetchedAt: now,
-    source: chart ? 'snapshot' : 'fallback',
+    source: chart || snapFund ? 'snapshot' : 'fallback',
   };
 }
 
@@ -435,10 +462,57 @@ export async function fetchWatchlistMetrics(
     }
   }
 
+  const needsSnapshotOverlay = unique.some((s) => {
+    const m = metrics[s];
+    return !m || m.analystTargetPrice === null || m.pe === null || m.netDebt === null;
+  });
+  const snapshot = needsSnapshotOverlay ? await loadSnapshotIndex(forceLive).catch(() => null) : null;
+
+  // Overlay any missing fundamental fields returned null by backend with snapshot fundamentals
+  if (snapshot?.fundamentals) {
+    unique.forEach((sym) => {
+      const m = metrics[sym];
+      if (!m) return;
+      const sf = snapshot.fundamentals?.[resolveSnapshotSymbol(sym)];
+      if (!sf) return;
+      metrics[sym] = {
+        ...m,
+        sma50: m.sma50 ?? sf.sma50 ?? null,
+        sma200: m.sma200 ?? sf.sma200 ?? null,
+        pe: m.pe ?? sf.pe ?? null,
+        trailingPE: m.trailingPE ?? sf.trailingPE ?? null,
+        forwardPE: m.forwardPE ?? sf.forwardPE ?? null,
+        avgPe: m.avgPe ?? sf.avgPe ?? null,
+        medianPe: m.medianPe ?? sf.medianPe ?? null,
+        peHistory: m.peHistory.length > 0 ? m.peHistory : sf.peHistory || [],
+        analystTargetPrice: m.analystTargetPrice ?? sf.analystTargetPrice ?? null,
+        analystTargetLow: m.analystTargetLow ?? sf.analystTargetLow ?? null,
+        analystTargetHigh: m.analystTargetHigh ?? sf.analystTargetHigh ?? null,
+        analystTargetMedian: m.analystTargetMedian ?? sf.analystTargetMedian ?? null,
+        analystCount: m.analystCount ?? sf.analystCount ?? null,
+        recommendationKey: m.recommendationKey ?? sf.recommendationKey ?? null,
+        netDebt: m.netDebt ?? sf.netDebt ?? null,
+        totalDebt: m.totalDebt ?? sf.totalDebt ?? null,
+        totalCash: m.totalCash ?? sf.totalCash ?? null,
+        ebitda: m.ebitda ?? sf.ebitda ?? null,
+        debtToEbitda: m.debtToEbitda ?? sf.debtToEbitda ?? null,
+        netDebtToEbitda: m.netDebtToEbitda ?? sf.netDebtToEbitda ?? null,
+        financialCurrency: m.financialCurrency ?? sf.financialCurrency ?? null,
+      };
+    });
+  }
+
   const missing = unique.filter((s) => !metrics[s]);
+  if (missing.length > 0 && Object.keys(metrics).length === 0 && snapshot?.updatedAt) {
+    fetchedAt = snapshot.updatedAt;
+  }
+
   await Promise.all(
     missing.map(async (sym) => {
-      const chart = await fetchMarketChart(sym, '1y').catch(() => null);
+      const snapSym = resolveSnapshotSymbol(sym);
+      const sf = snapshot?.fundamentals?.[snapSym];
+      const snapQ = snapshot?.quotes?.[snapSym];
+      const chart = await fetchMarketChart(sym, '1y', forceLive).catch(() => null);
       if (chart && chart.points.length > 0) {
         metrics[sym] = {
           symbol: sym,
@@ -449,29 +523,71 @@ export async function fetchWatchlistMetrics(
           previousClose: chart.previousClose,
           change: chart.change,
           changePercent: chart.changePercent,
-          sma50: chart.latestSma50 !== null ? Number(chart.latestSma50.toFixed(2)) : null,
-          sma200: chart.latestSma200 !== null ? Number(chart.latestSma200.toFixed(2)) : null,
+          sma50:
+            chart.latestSma50 !== null
+              ? Number(chart.latestSma50.toFixed(2))
+              : sf?.sma50 ?? null,
+          sma200:
+            chart.latestSma200 !== null
+              ? Number(chart.latestSma200.toFixed(2))
+              : sf?.sma200 ?? null,
           rsi14: chart.latestRsi14 !== null ? Number(chart.latestRsi14.toFixed(2)) : null,
-          pe: null,
-          trailingPE: null,
-          forwardPE: null,
-          avgPe: null,
-          medianPe: null,
-          peHistory: [],
-          analystTargetPrice: null,
-          analystTargetLow: null,
-          analystTargetHigh: null,
-          analystTargetMedian: null,
-          analystCount: null,
-          recommendationKey: null,
-          netDebt: null,
-          totalDebt: null,
-          totalCash: null,
-          ebitda: null,
-          debtToEbitda: null,
-          netDebtToEbitda: null,
-          financialCurrency: null,
-          fetchedAt: now,
+          pe: sf?.pe ?? null,
+          trailingPE: sf?.trailingPE ?? null,
+          forwardPE: sf?.forwardPE ?? null,
+          avgPe: sf?.avgPe ?? null,
+          medianPe: sf?.medianPe ?? null,
+          peHistory: sf?.peHistory || [],
+          analystTargetPrice: sf?.analystTargetPrice ?? null,
+          analystTargetLow: sf?.analystTargetLow ?? null,
+          analystTargetHigh: sf?.analystTargetHigh ?? null,
+          analystTargetMedian: sf?.analystTargetMedian ?? null,
+          analystCount: sf?.analystCount ?? null,
+          recommendationKey: sf?.recommendationKey ?? null,
+          netDebt: sf?.netDebt ?? null,
+          totalDebt: sf?.totalDebt ?? null,
+          totalCash: sf?.totalCash ?? null,
+          ebitda: sf?.ebitda ?? null,
+          debtToEbitda: sf?.debtToEbitda ?? null,
+          netDebtToEbitda: sf?.netDebtToEbitda ?? null,
+          financialCurrency: sf?.financialCurrency ?? null,
+          fetchedAt: snapshot?.updatedAt || now,
+          source: 'snapshot',
+        };
+      } else if (snapQ || sf) {
+        const baseQ = snapQ || generateFallbackQuote(sym);
+        metrics[sym] = {
+          symbol: sym,
+          name: baseQ.name,
+          currency: normalizeCurrency(baseQ.currency),
+          exchange: baseQ.exchange,
+          price: baseQ.price,
+          previousClose: baseQ.previousClose,
+          change: baseQ.change,
+          changePercent: baseQ.changePercent,
+          sma50: sf?.sma50 ?? null,
+          sma200: sf?.sma200 ?? null,
+          rsi14: null,
+          pe: sf?.pe ?? null,
+          trailingPE: sf?.trailingPE ?? null,
+          forwardPE: sf?.forwardPE ?? null,
+          avgPe: sf?.avgPe ?? null,
+          medianPe: sf?.medianPe ?? null,
+          peHistory: sf?.peHistory || [],
+          analystTargetPrice: sf?.analystTargetPrice ?? null,
+          analystTargetLow: sf?.analystTargetLow ?? null,
+          analystTargetHigh: sf?.analystTargetHigh ?? null,
+          analystTargetMedian: sf?.analystTargetMedian ?? null,
+          analystCount: sf?.analystCount ?? null,
+          recommendationKey: sf?.recommendationKey ?? null,
+          netDebt: sf?.netDebt ?? null,
+          totalDebt: sf?.totalDebt ?? null,
+          totalCash: sf?.totalCash ?? null,
+          ebitda: sf?.ebitda ?? null,
+          debtToEbitda: sf?.debtToEbitda ?? null,
+          netDebtToEbitda: sf?.netDebtToEbitda ?? null,
+          financialCurrency: sf?.financialCurrency ?? null,
+          fetchedAt: snapshot?.updatedAt || now,
           source: 'snapshot',
         };
       } else {

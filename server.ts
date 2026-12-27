@@ -552,39 +552,65 @@ async function fetchRateToSek(currency: string): Promise<number | null> {
 }
 
 let yahooCrumbCache: { cookie: string; crumb: string; expiresAt: number } | null = null;
+let yahooCrumbPromise: Promise<{ cookie: string; crumb: string } | null> | null = null;
 const peCache = new Map<string, { trailingPE: number | null; forwardPE: number | null; expiresAt: number }>();
+
+async function acquireYahooCrumbOnce(): Promise<{ cookie: string; crumb: string } | null> {
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const cookieEndpoints = ['https://fc.yahoo.com', 'https://login.yahoo.com'];
+
+  for (const endpoint of cookieEndpoints) {
+    try {
+      const cookieRes = await fetch(endpoint, {
+        headers: { 'User-Agent': ua },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(6000),
+      });
+      const setCookies =
+        typeof (cookieRes.headers as any).getSetCookie === 'function'
+          ? ((cookieRes.headers as any).getSetCookie() as string[])
+          : [cookieRes.headers.get('set-cookie')].filter((x): x is string => Boolean(x));
+      const cookie = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+      if (!cookie) continue;
+
+      for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+        try {
+          const crumbRes = await fetch(`https://${host}/v1/test/getcrumb`, {
+            headers: { 'User-Agent': ua, Cookie: cookie },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (!crumbRes.ok) continue;
+          const crumb = (await crumbRes.text()).trim();
+          if (!crumb || crumb.length > 64 || crumb.startsWith('<')) continue;
+
+          yahooCrumbCache = { cookie, crumb, expiresAt: Date.now() + 30 * 60 * 1000 };
+          return { cookie, crumb };
+        } catch {
+          // Try next host
+        }
+      }
+    } catch {
+      // Try next cookie endpoint
+    }
+  }
+  return null;
+}
 
 async function getYahooCrumb(forceRefresh = false): Promise<{ cookie: string; crumb: string } | null> {
   const now = Date.now();
   if (!forceRefresh && yahooCrumbCache && yahooCrumbCache.expiresAt > now) {
     return { cookie: yahooCrumbCache.cookie, crumb: yahooCrumbCache.crumb };
   }
-  const ua =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-  try {
-    const cookieRes = await fetch('https://fc.yahoo.com', {
-      headers: { 'User-Agent': ua },
-      redirect: 'manual',
-    });
-    const setCookies =
-      typeof (cookieRes.headers as any).getSetCookie === 'function'
-        ? ((cookieRes.headers as any).getSetCookie() as string[])
-        : [cookieRes.headers.get('set-cookie')].filter((x): x is string => Boolean(x));
-    const cookie = setCookies.map((c) => c.split(';')[0]).join('; ');
-    if (!cookie) return null;
-
-    const crumbRes = await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', {
-      headers: { 'User-Agent': ua, Cookie: cookie },
-    });
-    if (!crumbRes.ok) return null;
-    const crumb = (await crumbRes.text()).trim();
-    if (!crumb || crumb.length > 64) return null;
-
-    yahooCrumbCache = { cookie, crumb, expiresAt: now + 30 * 60 * 1000 };
-    return { cookie, crumb };
-  } catch {
-    return null;
+  if (forceRefresh) {
+    yahooCrumbCache = null;
   }
+  if (!yahooCrumbPromise) {
+    yahooCrumbPromise = acquireYahooCrumbOnce().finally(() => {
+      yahooCrumbPromise = null;
+    });
+  }
+  return yahooCrumbPromise;
 }
 
 interface YahooFundamentals {
@@ -654,13 +680,15 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
   }
 
   const ua =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const auth = await getYahooCrumb(attempt === 1);
-    if (!auth) break;
+    if (!auth) continue;
+    const host = hosts[attempt % hosts.length];
     try {
-      const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
+      const url = `https://${host}/v10/finance/quoteSummary/${encodeURIComponent(
         symbol
       )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory&crumb=${encodeURIComponent(
         auth.crumb
@@ -668,15 +696,15 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
       const res = await fetch(url, {
         headers: { 'User-Agent': ua, Cookie: auth.cookie, Accept: 'application/json' },
         cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
       });
-      if (res.status === 401 || res.status === 403) {
-        continue; // retry once with refreshed cookie+crumb
+      if (res.status === 401 || res.status === 403 || res.status === 429) {
+        continue; // retry once with refreshed cookie+crumb on alternate host
       }
-      if (!res.ok) break;
+      if (!res.ok) continue;
       const json = (await res.json()) as any;
       const result = json?.quoteSummary?.result?.[0];
       if (!result) {
-        fundamentalsCache.set(symbol, { data: { ...EMPTY_FUNDAMENTALS }, expiresAt: now + 60 * 1000 });
         return { ...EMPTY_FUNDAMENTALS };
       }
 
@@ -761,11 +789,183 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
       fundamentalsCache.set(symbol, { data, expiresAt: now + 5 * 60 * 1000 });
       return data;
     } catch {
-      break;
+      // Retry on next attempt/host
     }
   }
 
   return { ...EMPTY_FUNDAMENTALS };
+}
+
+interface StockAnalysisForecast {
+  targetMean: number | null;
+  targetLow: number | null;
+  targetHigh: number | null;
+  targetMedian: number | null;
+  analystCount: number | null;
+  currency: string | null;
+}
+
+const saForecastCache = new Map<string, { data: StockAnalysisForecast | null; expiresAt: number }>();
+
+const SA_EXCHANGE_SUFFIX_MAP: Record<string, string> = {
+  ST: 'sto',
+  CO: 'cph',
+  DE: 'etr',
+  F: 'fra',
+  PA: 'epa',
+  L: 'lon',
+  OL: 'osl',
+  HE: 'hel',
+  TO: 'tsx',
+  SW: 'swx',
+  AS: 'ams',
+  MI: 'bit',
+  MC: 'bme',
+  BR: 'ebr',
+  HK: 'hkg',
+  T: 'tyo',
+  NS: 'nse',
+  AX: 'asx',
+};
+
+function parseStockAnalysisTargetHtml(html: string): StockAnalysisForecast | null {
+  const blockMatch = html.match(/targets:\{([^}]{1,300})\}/);
+  let targetLow: number | null = null;
+  let targetHigh: number | null = null;
+  let targetMedian: number | null = null;
+  let targetMean: number | null = null;
+  let analystCount: number | null = null;
+  let currency: string | null = null;
+
+  const numField = (src: string, key: string): number | null => {
+    const m = src.match(new RegExp(`${key}:([0-9]+(?:\\.[0-9]+)?)`));
+    if (!m) return null;
+    const v = Number.parseFloat(m[1]);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  };
+
+  if (blockMatch) {
+    const block = blockMatch[1];
+    targetLow = numField(block, 'low');
+    targetHigh = numField(block, 'high');
+    targetMedian = numField(block, 'median');
+    targetMean = numField(block, 'average');
+    const c = numField(block, 'count');
+    analystCount = c !== null ? Math.round(c) : null;
+    const curMatch = block.match(/currency:"([A-Za-z]+)"/);
+    if (curMatch) currency = normalizeCurrency(curMatch[1]);
+  }
+
+  if (targetMean === null) {
+    const sentenceMatch = html.match(/price target of (?:[$€£]|kr[\s\u00a0]*|CHF[\s\u00a0]*)?([0-9,]+(?:\.[0-9]+)?)/i);
+    if (sentenceMatch) {
+      const parsed = Number.parseFloat(sentenceMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(parsed) && parsed > 0) targetMean = parsed;
+    }
+  }
+
+  if (targetMean === null && targetMedian !== null) {
+    targetMean = targetMedian;
+  }
+
+  if (targetMean === null) return null;
+  return { targetMean, targetLow, targetHigh, targetMedian, analystCount, currency };
+}
+
+async function fetchStockAnalysisForecastFallback(
+  symbol: string,
+  fresh = false
+): Promise<StockAnalysisForecast | null> {
+  const upper = symbol.trim().toUpperCase();
+  if (!upper || upper.startsWith('^') || upper.includes('=F') || upper.endsWith('-USD')) {
+    return null;
+  }
+  const now = Date.now();
+  if (!fresh) {
+    const cached = saForecastCache.get(upper);
+    if (cached && cached.expiresAt > now) return cached.data;
+  }
+
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+  const candidateUrls: string[] = [];
+  const dotIdx = upper.lastIndexOf('.');
+  if (dotIdx > 0) {
+    const base = upper.slice(0, dotIdx);
+    const suffix = upper.slice(dotIdx + 1);
+    const saExch = SA_EXCHANGE_SUFFIX_MAP[suffix];
+    if (saExch) {
+      candidateUrls.push(
+        `https://stockanalysis.com/quote/${saExch}/${encodeURIComponent(base.replace(/-/g, '.'))}/forecast/`
+      );
+    }
+  } else {
+    candidateUrls.push(
+      `https://stockanalysis.com/stocks/${encodeURIComponent(upper.toLowerCase().replace(/-/g, '.'))}/forecast/`
+    );
+  }
+
+  const tryFetchForecast = async (url: string): Promise<StockAnalysisForecast | null> => {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': ua },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      return parseStockAnalysisTargetHtml(html);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed: StockAnalysisForecast | null = null;
+  for (const url of candidateUrls) {
+    parsed = await tryFetchForecast(url);
+    if (parsed) break;
+  }
+
+  if (!parsed) {
+    try {
+      const base = dotIdx > 0 ? upper.slice(0, dotIdx) : upper;
+      const suffix = dotIdx > 0 ? upper.slice(dotIdx + 1) : '';
+      const saExch = SA_EXCHANGE_SUFFIX_MAP[suffix];
+      const searchRes = await fetch(
+        `https://stockanalysis.com/api/search?q=${encodeURIComponent(base)}`,
+        { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(4000) }
+      );
+      if (searchRes.ok) {
+        const searchJson = (await searchRes.json()) as any;
+        const rows = Array.isArray(searchJson?.data)
+          ? searchJson.data
+          : Array.isArray(searchJson)
+            ? searchJson
+            : [];
+        const match = rows.find((r: any) => {
+          const slug = String(r?.s || '').toLowerCase();
+          if (!slug) return false;
+          if (saExch) return slug.startsWith(`${saExch}/`);
+          return !slug.includes('/');
+        });
+        if (match?.s) {
+          const slug = String(match.s);
+          const url = slug.includes('/')
+            ? `https://stockanalysis.com/quote/${slug}/forecast/`
+            : `https://stockanalysis.com/stocks/${slug.toLowerCase()}/forecast/`;
+          parsed = await tryFetchForecast(url);
+        }
+      }
+    } catch {
+      // Ignore secondary search failure
+    }
+  }
+
+  saForecastCache.set(upper, {
+    data: parsed,
+    expiresAt: now + (parsed ? 5 * 60 * 1000 : 60 * 1000),
+  });
+  return parsed;
 }
 
 async function fetchYahooFundamentalPe(
@@ -1012,6 +1212,35 @@ async function createServer() {
         const scaleTarget = (val: number | null) =>
           val !== null && val > 0 ? Number((val * targetScale).toFixed(2)) : null;
 
+        let analystTargetPrice = scaleTarget(fund.analystTargetPrice);
+        let analystTargetLow = scaleTarget(fund.analystTargetLow);
+        let analystTargetHigh = scaleTarget(fund.analystTargetHigh);
+        let analystTargetMedian = scaleTarget(fund.analystTargetMedian);
+        let analystCount = fund.analystCount;
+
+        // Multi-source fallback: if Yahoo omitted/failed analyst targets, query StockAnalysis consensus
+        if (analystTargetPrice === null) {
+          const saForecast = await fetchStockAnalysisForecastFallback(sym, fresh);
+          if (saForecast && saForecast.targetMean !== null) {
+            const currencyMatches = !saForecast.currency || saForecast.currency === currency;
+            const reasonableRatio =
+              !(price > 0) ||
+              (saForecast.targetMean / price > 0.1 && saForecast.targetMean / price < 10);
+            if (currencyMatches && reasonableRatio) {
+              analystTargetPrice = Number(saForecast.targetMean.toFixed(2));
+              analystTargetLow =
+                saForecast.targetLow !== null ? Number(saForecast.targetLow.toFixed(2)) : null;
+              analystTargetHigh =
+                saForecast.targetHigh !== null ? Number(saForecast.targetHigh.toFixed(2)) : null;
+              analystTargetMedian =
+                saForecast.targetMedian !== null
+                  ? Number(saForecast.targetMedian.toFixed(2))
+                  : null;
+              analystCount = saForecast.analystCount ?? analystCount;
+            }
+          }
+        }
+
         return {
           symbol: sym,
           name: quote?.name || chart?.name || sym,
@@ -1030,11 +1259,11 @@ async function createServer() {
           avgPe,
           medianPe,
           peHistory,
-          analystTargetPrice: scaleTarget(fund.analystTargetPrice),
-          analystTargetLow: scaleTarget(fund.analystTargetLow),
-          analystTargetHigh: scaleTarget(fund.analystTargetHigh),
-          analystTargetMedian: scaleTarget(fund.analystTargetMedian),
-          analystCount: fund.analystCount,
+          analystTargetPrice,
+          analystTargetLow,
+          analystTargetHigh,
+          analystTargetMedian,
+          analystCount,
           recommendationKey: fund.recommendationKey,
           netDebt: fund.netDebt,
           totalDebt: fund.totalDebt,
@@ -1213,6 +1442,7 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    app.use('/InvPortTrack', express.static(distPath));
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

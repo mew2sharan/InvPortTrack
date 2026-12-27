@@ -53,6 +53,13 @@ const SYMBOLS = [
   'QCOM',
   'AVGO',
   'ASML',
+  'ORCL',
+  'CRM',
+  'ADBE',
+  'PLTR',
+  'TSM',
+  'NVO',
+  'SPOT',
   'SPY',
   'QQQ',
   'VOO',
@@ -82,6 +89,19 @@ const SYMBOLS = [
   'ALFA.ST',
   'ESSITY-B.ST',
   'TELIA.ST',
+  'TEL2-B.ST',
+  'KINV-B.ST',
+  'LATO-B.ST',
+  'NIBE-B.ST',
+  'BOL.ST',
+  'AVANZA.ST',
+  'INDU-A.ST',
+  'LUND-B.ST',
+  'VOLCAR-B.ST',
+  'SWEC-B.ST',
+  'ELUX-B.ST',
+  'GETI-B.ST',
+  'SECU-B.ST',
   'NOVO-B.CO',
   // Europe & Crypto
   'SAP.DE',
@@ -98,6 +118,21 @@ const HEADERS = {
   Accept: 'application/json',
 };
 
+const SA_EXCHANGE_SUFFIX_MAP = {
+  ST: 'sto',
+  CO: 'cph',
+  DE: 'etr',
+  F: 'fra',
+  PA: 'epa',
+  L: 'lon',
+  OL: 'osl',
+  HE: 'hel',
+  TO: 'tsx',
+  SW: 'swx',
+  AS: 'ams',
+  MI: 'bit',
+};
+
 function normalizeCurrency(raw) {
   if (!raw || typeof raw !== 'string') return 'USD';
   if (raw === 'GBp') return 'GBP';
@@ -111,6 +146,329 @@ function round(n, decimals = 2) {
 
 function safeSymbolKey(symbol) {
   return symbol.toUpperCase().replace(/[^A-Z0-9._-]/g, '_');
+}
+
+function toFiniteNumber(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw && typeof raw === 'object' && 'raw' in raw && typeof raw.raw === 'number' && Number.isFinite(raw.raw)) {
+    return raw.raw;
+  }
+  return null;
+}
+
+async function getYahooCrumb() {
+  for (const endpoint of ['https://fc.yahoo.com', 'https://login.yahoo.com']) {
+    try {
+      const cookieRes = await fetch(endpoint, {
+        headers: { 'User-Agent': HEADERS['User-Agent'] },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(7000),
+      });
+      const setCookies =
+        typeof cookieRes.headers.getSetCookie === 'function'
+          ? cookieRes.headers.getSetCookie()
+          : [cookieRes.headers.get('set-cookie')].filter(Boolean);
+      const cookie = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+      if (!cookie) continue;
+
+      for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+        try {
+          const crumbRes = await fetch(`https://${host}/v1/test/getcrumb`, {
+            headers: { 'User-Agent': HEADERS['User-Agent'], Cookie: cookie },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!crumbRes.ok) continue;
+          const crumb = (await crumbRes.text()).trim();
+          if (crumb && crumb.length <= 64 && !crumb.startsWith('<')) {
+            return { cookie, crumb };
+          }
+        } catch {
+          // Try next host
+        }
+      }
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return null;
+}
+
+function parseStockAnalysisTargetHtml(html) {
+  const blockMatch = html.match(/targets:\{([^}]{1,300})\}/);
+  let targetLow = null;
+  let targetHigh = null;
+  let targetMedian = null;
+  let targetMean = null;
+  let analystCount = null;
+  let currency = null;
+
+  const numField = (src, key) => {
+    const m = src.match(new RegExp(`${key}:([0-9]+(?:\\.[0-9]+)?)`));
+    if (!m) return null;
+    const v = Number.parseFloat(m[1]);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  };
+
+  if (blockMatch) {
+    const block = blockMatch[1];
+    targetLow = numField(block, 'low');
+    targetHigh = numField(block, 'high');
+    targetMedian = numField(block, 'median');
+    targetMean = numField(block, 'average');
+    const c = numField(block, 'count');
+    analystCount = c !== null ? Math.round(c) : null;
+    const curMatch = block.match(/currency:"([A-Za-z]+)"/);
+    if (curMatch) currency = normalizeCurrency(curMatch[1]);
+  }
+
+  if (targetMean === null) {
+    const sentenceMatch = html.match(/price target of (?:[$€£]|kr[\s\u00a0]*|CHF[\s\u00a0]*)?([0-9,]+(?:\.[0-9]+)?)/i);
+    if (sentenceMatch) {
+      const parsed = Number.parseFloat(sentenceMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(parsed) && parsed > 0) targetMean = parsed;
+    }
+  }
+
+  if (targetMean === null && targetMedian !== null) targetMean = targetMedian;
+  if (targetMean === null) return null;
+  return { targetMean, targetLow, targetHigh, targetMedian, analystCount, currency };
+}
+
+async function fetchStockAnalysisForecast(symbol) {
+  const upper = symbol.toUpperCase();
+  if (upper.startsWith('^') || upper.includes('=F') || upper.endsWith('-USD')) return null;
+
+  const dotIdx = upper.lastIndexOf('.');
+  let url = '';
+  if (dotIdx > 0) {
+    const base = upper.slice(0, dotIdx);
+    const suffix = upper.slice(dotIdx + 1);
+    const saExch = SA_EXCHANGE_SUFFIX_MAP[suffix];
+    if (saExch) {
+      url = `https://stockanalysis.com/quote/${saExch}/${encodeURIComponent(base.replace(/-/g, '.'))}/forecast/`;
+    }
+  } else {
+    url = `https://stockanalysis.com/stocks/${encodeURIComponent(upper.toLowerCase().replace(/-/g, '.'))}/forecast/`;
+  }
+
+  if (url) {
+    try {
+      const r = await fetch(url, {
+        headers: { 'User-Agent': HEADERS['User-Agent'] },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) {
+        const parsed = parseStockAnalysisTargetHtml(await r.text());
+        if (parsed) return parsed;
+      }
+    } catch {
+      // Fall through to search
+    }
+  }
+
+  try {
+    const base = dotIdx > 0 ? upper.slice(0, dotIdx) : upper;
+    const suffix = dotIdx > 0 ? upper.slice(dotIdx + 1) : '';
+    const saExch = SA_EXCHANGE_SUFFIX_MAP[suffix];
+    const sr = await fetch(`https://stockanalysis.com/api/search?q=${encodeURIComponent(base)}`, {
+      headers: { 'User-Agent': HEADERS['User-Agent'] },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!sr.ok) return null;
+    const sj = await sr.json();
+    const list = Array.isArray(sj?.data) ? sj.data : Array.isArray(sj) ? sj : [];
+    const match = list.find((item) => {
+      const slug = String(item?.s || '').toLowerCase();
+      if (!slug) return false;
+      return saExch ? slug.startsWith(`${saExch}/`) : !slug.includes('/');
+    });
+    if (!match?.s) return null;
+    const slug = String(match.s);
+    const resolvedUrl = slug.includes('/')
+      ? `https://stockanalysis.com/quote/${slug}/forecast/`
+      : `https://stockanalysis.com/stocks/${slug.toLowerCase()}/forecast/`;
+    const r2 = await fetch(resolvedUrl, {
+      headers: { 'User-Agent': HEADERS['User-Agent'] },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r2.ok) return null;
+    return parseStockAnalysisTargetHtml(await r2.text());
+  } catch {
+    return null;
+  }
+}
+
+async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
+  const upper = symbol.toUpperCase();
+  if (upper.startsWith('^') || upper.includes('=F') || upper.endsWith('-USD')) return null;
+
+  const tradeCurrency = chartRes?.meta?.currency || (upper.endsWith('.ST') ? 'SEK' : 'USD');
+  const price = chartRes?.meta?.price || 0;
+  let result = null;
+
+  if (auth) {
+    for (const host of ['query1.finance.yahoo.com', 'query2.finance.yahoo.com']) {
+      try {
+        const url = `https://${host}/v10/finance/quoteSummary/${encodeURIComponent(
+          symbol
+        )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory&crumb=${encodeURIComponent(
+          auth.crumb
+        )}`;
+        const res = await fetch(url, {
+          headers: { 'User-Agent': HEADERS['User-Agent'], Cookie: auth.cookie, Accept: 'application/json' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        result = json?.quoteSummary?.result?.[0] || null;
+        if (result) break;
+      } catch {
+        // Try alternate host
+      }
+    }
+  }
+
+  const fin = result?.financialData || {};
+  const detail = result?.summaryDetail || {};
+  const stats = result?.defaultKeyStatistics || {};
+  const incomeStatements = Array.isArray(result?.incomeStatementHistory?.incomeStatementHistory)
+    ? result.incomeStatementHistory.incomeStatementHistory
+    : [];
+
+  const trailingPERaw = toFiniteNumber(detail.trailingPE);
+  const forwardPERaw = toFiniteNumber(detail.forwardPE);
+  const trailingPE = trailingPERaw !== null ? round(trailingPERaw, 2) : null;
+  const forwardPE = forwardPERaw !== null ? round(forwardPERaw, 2) : null;
+  const fiftyRaw = toFiniteNumber(detail.fiftyDayAverage);
+  const twoHundredRaw = toFiniteNumber(detail.twoHundredDayAverage);
+
+  const totalDebt = toFiniteNumber(fin.totalDebt);
+  const totalCash = toFiniteNumber(fin.totalCash);
+  const ebitda = toFiniteNumber(fin.ebitda);
+  const netDebt = totalDebt !== null && totalCash !== null ? Math.round(totalDebt - totalCash) : null;
+  const debtToEbitda = totalDebt !== null && ebitda !== null && ebitda > 0 ? round(totalDebt / ebitda, 2) : null;
+  const netDebtToEbitda = netDebt !== null && ebitda !== null && ebitda > 0 ? round(netDebt / ebitda, 2) : null;
+  const financialCurrency =
+    typeof fin.financialCurrency === 'string' && fin.financialCurrency.trim()
+      ? normalizeCurrency(fin.financialCurrency)
+      : null;
+
+  const sharesOutstanding =
+    toFiniteNumber(stats.impliedSharesOutstanding) ?? toFiniteNumber(stats.sharesOutstanding);
+  const peHistory = [];
+  if (incomeStatements.length > 0 && sharesOutstanding > 0 && chartRes?.rows?.length > 0) {
+    let fxFactor = 1;
+    if (financialCurrency && financialCurrency !== tradeCurrency) {
+      const finRate = fxToSek[financialCurrency];
+      const tradeRate = fxToSek[tradeCurrency];
+      if (finRate > 0 && tradeRate > 0) fxFactor = finRate / tradeRate;
+    }
+    const sortedStmts = incomeStatements
+      .map((s) => ({
+        endDate: typeof s?.endDate?.fmt === 'string' ? s.endDate.fmt : '',
+        netIncome: toFiniteNumber(s?.netIncome),
+      }))
+      .filter((s) => s.endDate && s.netIncome > 0)
+      .sort((a, b) => a.endDate.localeCompare(b.endDate));
+
+    for (const stmt of sortedStmts) {
+      const targetTs = Date.parse(`${stmt.endDate}T00:00:00Z`);
+      if (!Number.isFinite(targetTs)) continue;
+      let bestRow = null;
+      let bestDiff = Infinity;
+      for (const row of chartRes.rows) {
+        const diff = Math.abs(Date.parse(`${row[0]}T00:00:00Z`) - targetTs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestRow = row;
+        }
+      }
+      if (!bestRow || bestDiff > 40 * 24 * 3600 * 1000) continue;
+      const epsInTradeCur = (stmt.netIncome * fxFactor) / sharesOutstanding;
+      if (!(epsInTradeCur > 0)) continue;
+      const yrPe = bestRow[4] / epsInTradeCur;
+      if (Number.isFinite(yrPe) && yrPe > 0 && yrPe <= 300) {
+        peHistory.push({ year: stmt.endDate.slice(0, 4), pe: round(yrPe, 2) });
+      }
+    }
+  }
+
+  let avgPe = null;
+  let medianPe = null;
+  if (peHistory.length >= 2) {
+    const vals = peHistory.map((p) => p.pe).sort((a, b) => a - b);
+    avgPe = round(vals.reduce((acc, v) => acc + v, 0) / vals.length, 2);
+    const mid = Math.floor(vals.length / 2);
+    medianPe = round(vals.length % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2, 2);
+  }
+
+  const finCurrentPrice = toFiniteNumber(fin.currentPrice);
+  const targetScale =
+    finCurrentPrice && price > 0 && finCurrentPrice / price > 80 && finCurrentPrice / price < 120 ? 0.01 : 1;
+  const scaleTarget = (val) => (val !== null && val > 0 ? round(val * targetScale, 2) : null);
+
+  let analystTargetPrice = scaleTarget(toFiniteNumber(fin.targetMeanPrice));
+  let analystTargetLow = scaleTarget(toFiniteNumber(fin.targetLowPrice));
+  let analystTargetHigh = scaleTarget(toFiniteNumber(fin.targetHighPrice));
+  let analystTargetMedian = scaleTarget(toFiniteNumber(fin.targetMedianPrice));
+  const analystCountRaw = toFiniteNumber(fin.numberOfAnalystOpinions);
+  let analystCount = analystCountRaw !== null ? Math.round(analystCountRaw) : null;
+  const recommendationKey =
+    typeof fin.recommendationKey === 'string' &&
+    fin.recommendationKey.trim() &&
+    fin.recommendationKey.trim().toLowerCase() !== 'none'
+      ? fin.recommendationKey.trim().toLowerCase()
+      : null;
+
+  if (analystTargetPrice === null) {
+    const sa = await fetchStockAnalysisForecast(upper);
+    if (sa && sa.targetMean !== null) {
+      const currencyOk = !sa.currency || sa.currency === tradeCurrency;
+      const ratioOk = !(price > 0) || (sa.targetMean / price > 0.1 && sa.targetMean / price < 10);
+      if (currencyOk && ratioOk) {
+        analystTargetPrice = round(sa.targetMean, 2);
+        analystTargetLow = sa.targetLow !== null ? round(sa.targetLow, 2) : null;
+        analystTargetHigh = sa.targetHigh !== null ? round(sa.targetHigh, 2) : null;
+        analystTargetMedian = sa.targetMedian !== null ? round(sa.targetMedian, 2) : null;
+        analystCount = sa.analystCount ?? analystCount;
+      }
+    }
+  }
+
+  const pe = trailingPE ?? forwardPE ?? null;
+  if (
+    pe === null &&
+    analystTargetPrice === null &&
+    netDebt === null &&
+    debtToEbitda === null &&
+    peHistory.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    sma50: fiftyRaw !== null ? round(fiftyRaw, 2) : null,
+    sma200: twoHundredRaw !== null ? round(twoHundredRaw, 2) : null,
+    pe,
+    trailingPE,
+    forwardPE,
+    avgPe,
+    medianPe,
+    peHistory,
+    analystTargetPrice,
+    analystTargetLow,
+    analystTargetHigh,
+    analystTargetMedian,
+    analystCount,
+    recommendationKey,
+    netDebt,
+    totalDebt,
+    totalCash,
+    ebitda,
+    debtToEbitda,
+    netDebtToEbitda,
+    financialCurrency,
+  };
 }
 
 async function fetchSymbol(symbol) {
@@ -246,6 +604,7 @@ async function main() {
   const quotes = {};
   const availableCharts = {};
   const dividends = {};
+  const chartResultsBySym = {};
   const batchSize = 8;
 
   for (let i = 0; i < SYMBOLS.length; i += batchSize) {
@@ -258,6 +617,7 @@ async function main() {
       const key = safeSymbolKey(upper);
       quotes[upper] = res.meta;
       availableCharts[upper] = key;
+      chartResultsBySym[upper] = res;
       if (res.dividend) dividends[upper] = res.dividend;
 
       fs.writeFileSync(
@@ -276,9 +636,23 @@ async function main() {
     if (fxResults[idx]) fxToSek[c] = fxResults[idx];
   });
 
+  const auth = await getYahooCrumb();
+  const fundamentals = {};
+  const fundSymbols = Object.keys(chartResultsBySym);
+  for (let i = 0; i < fundSymbols.length; i += batchSize) {
+    const batch = fundSymbols.slice(i, i + batchSize);
+    const settled = await Promise.all(
+      batch.map((sym) => fetchSymbolFundamentals(sym, chartResultsBySym[sym], auth, fxToSek))
+    );
+    batch.forEach((sym, idx) => {
+      if (settled[idx]) fundamentals[sym] = settled[idx];
+    });
+  }
+
   const fetchedCount = Object.keys(quotes).length;
+  const targetCount = Object.values(fundamentals).filter((f) => f.analystTargetPrice !== null).length;
   console.log(
-    `Fetched ${fetchedCount}/${SYMBOLS.length} symbols, ${Object.keys(dividends).length} dividend schedules, ${Object.keys(fxToSek).length} FX rates.`
+    `Fetched ${fetchedCount}/${SYMBOLS.length} symbols, ${Object.keys(fundamentals).length} fundamentals (${targetCount} analyst targets), ${Object.keys(dividends).length} dividend schedules, ${Object.keys(fxToSek).length} FX rates.`
   );
 
   if (fetchedCount === 0) {
@@ -296,6 +670,7 @@ async function main() {
       quotes,
       availableCharts,
       dividends,
+      fundamentals,
     })
   );
 
