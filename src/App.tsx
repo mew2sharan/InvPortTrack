@@ -67,7 +67,8 @@ import {
   updateTradeInSheet,
   updateWatchlistItemInSheet,
 } from './services/googleSheets';
-import { fetchMarketQuotes, searchMarketTickers } from './services/marketApi';
+import { fetchFxRates, fetchMarketQuotes, searchMarketTickers } from './services/marketApi';
+import { inferCurrencyFromTicker, resolveSecurityCurrency } from './utils/avanzaFees';
 import {
   looksLikeTicker,
   registerCanonicalStockName,
@@ -204,6 +205,7 @@ export default function App() {
 
   // Market data & real-time polling state
   const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
+  const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number>>({ SEK: 1 });
   const [loadingQuotes, setLoadingQuotes] = useState(false);
   const [lastQuoteAt, setLastQuoteAt] = useState<number | null>(null);
   const [pollIntervalSec, setPollIntervalSec] = useState<number>(0);
@@ -324,18 +326,35 @@ export default function App() {
           readWatchlistFromSheet(token, sheet.spreadsheetId, sheet.tabs),
         ]);
         let resolvedTrades = tradeRes.trades;
-        const unresolvedNames = Array.from(
-          new Set(
-            resolvedTrades
-              .filter((t) => !looksLikeTicker(t.ticker) && t.stockName)
-              .map((t) => t.stockName!)
-          )
-        );
+        const unresolvedNameHints = new Map<string, string>();
+        for (const t of resolvedTrades) {
+          if (!looksLikeTicker(t.ticker) && t.stockName && !unresolvedNameHints.has(t.stockName)) {
+            if (t.currency && t.currency.trim()) {
+              unresolvedNameHints.set(t.stockName, t.currency.trim().toUpperCase());
+            } else {
+              unresolvedNameHints.set(t.stockName, '');
+            }
+          }
+        }
+        const unresolvedNames = Array.from(unresolvedNameHints.keys());
         if (unresolvedNames.length > 0) {
           const searchEntries = await Promise.all(
             unresolvedNames.map(async (name) => {
               const hits = await searchMarketTickers(name).catch(() => []);
-              const best = hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF') || hits[0];
+              const expectedCur = unresolvedNameHints.get(name);
+              const currencyMatched =
+                expectedCur
+                  ? hits.find(
+                      (h) =>
+                        (h.type === 'EQUITY' || h.type === 'ETF') &&
+                        inferCurrencyFromTicker(h.symbol) === expectedCur
+                    ) ||
+                    hits.find((h) => inferCurrencyFromTicker(h.symbol) === expectedCur)
+                  : undefined;
+              const best =
+                currencyMatched ||
+                hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF') ||
+                hits[0];
               return best ? ([name, best.symbol.toUpperCase()] as const) : null;
             })
           );
@@ -592,21 +611,79 @@ export default function App() {
     };
   }, [accessToken]);
 
+  // Refresh live FX rates (to SEK base) for all active portfolio currencies
+  const fxCurrenciesKey = useMemo(() => {
+    const set = new Set<string>([
+      'USD',
+      'EUR',
+      'INR',
+      'GBP',
+      'NOK',
+      'DKK',
+      'CAD',
+      'CHF',
+      'JPY',
+      'HKD',
+      'SGD',
+      'AUD',
+    ]);
+    trades.forEach((t) => {
+      if (t.currency) set.add(t.currency.toUpperCase());
+      if (t.ticker) {
+        const inferred = inferCurrencyFromTicker(t.ticker);
+        if (inferred) set.add(inferred);
+      }
+    });
+    mutualFunds.forEach((r) => {
+      if (r.currency) set.add(r.currency.toUpperCase());
+    });
+    etfs.forEach((r) => {
+      if (r.currency) set.add(r.currency.toUpperCase());
+    });
+    Object.values(quotes).forEach((q) => {
+      if (q && !q.isFallback && q.currency) set.add(q.currency.toUpperCase());
+    });
+    return Array.from(set).sort().join(',');
+  }, [trades, mutualFunds, etfs, quotes]);
+
+  useEffect(() => {
+    let active = true;
+    const currencies = fxCurrenciesKey.split(',').filter(Boolean);
+    const loadFx = async () => {
+      try {
+        const rates = await fetchFxRates(currencies);
+        if (active && rates && Object.keys(rates).length > 0) {
+          setFxRatesToSek(rates);
+        }
+      } catch {
+        // Keep prior FX rates if transient failure occurs
+      }
+    };
+    void loadFx();
+    const timer = window.setInterval(() => {
+      void loadFx();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [fxCurrenciesKey]);
+
   // Compute holdings & portfolio summary with dividends and Avanza courtage fees
   const { holdings, summary } = useMemo(
-    () => computePortfolio(trades, quotes, avanzaClass, { SEK: 1 }, dividends),
-    [trades, quotes, avanzaClass, dividends]
+    () => computePortfolio(trades, quotes, avanzaClass, fxRatesToSek, dividends),
+    [trades, quotes, avanzaClass, fxRatesToSek, dividends]
   );
 
   // Compute Mutual Fund & ETF holdings and summaries
   const { holdings: mutualFundHoldings, summary: mutualFundSummary } = useMemo(
-    () => computeFundPortfolio(mutualFunds, quotes, { SEK: 1 }),
-    [mutualFunds, quotes]
+    () => computeFundPortfolio(mutualFunds, quotes, fxRatesToSek),
+    [mutualFunds, quotes, fxRatesToSek]
   );
 
   const { holdings: etfHoldings, summary: etfSummary } = useMemo(
-    () => computeFundPortfolio(etfs, quotes, { SEK: 1 }),
-    [etfs, quotes]
+    () => computeFundPortfolio(etfs, quotes, fxRatesToSek),
+    [etfs, quotes, fxRatesToSek]
   );
 
   // Unified trades & holdings (Stocks + Mutual Funds + ETFs) so chart markers work for every asset class
@@ -669,7 +746,7 @@ export default function App() {
     if (etfHoldings.length > 0 || etfs.length > 0) currencies.add(etfSummary.currency.toUpperCase());
 
     const base = currencies.size === 1 ? Array.from(currencies)[0] : 'SEK';
-    const fx = { SEK: 1 };
+    const fx = fxRatesToSek;
 
     const totalValue =
       convertAmount(summary.totalValue, summary.currency, base, fx) +
@@ -718,7 +795,7 @@ export default function App() {
       holdingsCount: summary.holdingsCount + mutualFundSummary.holdingsCount + etfSummary.holdingsCount,
       tradesCount: summary.tradesCount + mutualFundSummary.tradesCount + etfSummary.tradesCount,
     };
-  }, [summary, holdings.length, trades.length, mutualFunds.length, mutualFundHoldings.length, mutualFundSummary, etfs.length, etfHoldings.length, etfSummary]);
+  }, [summary, holdings.length, trades.length, mutualFunds.length, mutualFundHoldings.length, mutualFundSummary, etfs.length, etfHoldings.length, etfSummary, fxRatesToSek]);
 
   // Gather all symbols to stream / load quotes for (all global indexes & gold + stocks + mutual funds + ETFs)
   const watchedSymbols = useMemo(() => {
@@ -842,7 +919,17 @@ export default function App() {
     setLoadingQuotes(true);
     try {
       const res = await fetchMarketQuotes(watchedSymbols);
-      setQuotes((prev) => ({ ...prev, ...res.quotes }));
+      setQuotes((prev) => {
+        const next = { ...prev };
+        for (const [sym, q] of Object.entries(res.quotes)) {
+          const isFallback = res.sources[sym] === 'fallback' || Boolean(q.isFallback);
+          if (isFallback && next[sym] && !next[sym].isFallback) {
+            continue;
+          }
+          next[sym] = q;
+        }
+        return next;
+      });
       setLastQuoteAt(res.fetchedAt);
       evaluatePriceAlerts(res.quotes);
     } catch {
@@ -1121,7 +1208,7 @@ export default function App() {
       description: `Permanently delete this transaction row from "${connectedSheet.title}" (${connectedSheet.tabName})? This will remove the row directly from your Google Spreadsheet.`,
       details: [
         `Sheet Row: #${trade.rowIndex}`,
-        `Trade: ${trade.type} ${trade.shares} ${trade.ticker} @ ${formatCurrency(trade.price)}`,
+        `Trade: ${trade.type} ${trade.shares} ${trade.ticker} @ ${formatCurrency(trade.price, resolveSecurityCurrency(trade.ticker, quotes[trade.ticker], trade.currency))}`,
         `Date: ${trade.date}`,
       ],
       confirmLabel: 'Delete Row',
@@ -1352,8 +1439,9 @@ export default function App() {
     const q = quotes[ticker];
     const price = q?.price ?? sampleHolding?.currentPrice ?? 225.0;
     const pct = q?.changePercent ?? 3.45;
+    const testCurrency = resolveSecurityCurrency(ticker, q, sampleHolding?.currency);
     const title = 'Test Price Change Alert';
-    const message = `${ticker} is trading at ${formatCurrency(price)} (${formatPercent(pct)} today). Push notifications are working.`;
+    const message = `${ticker} is trading at ${formatCurrency(price, testCurrency)} (${formatPercent(pct)} today). Push notifications are working.`;
 
     const sentNative = sendBrowserNotification(`Meridian · ${ticker}`, message, `test-${Date.now()}`);
     if (soundEnabled) playAlertChime(pct >= 0 ? 'up' : 'down');
@@ -1364,7 +1452,7 @@ export default function App() {
         id: `test-${Date.now()}`,
         ruleId: 'test',
         ticker,
-        currency: q?.currency || sampleHolding?.currency || 'USD',
+        currency: testCurrency,
         title,
         message,
         price,
@@ -1701,6 +1789,7 @@ export default function App() {
               holdings={holdings}
               trades={allTradesForCharts}
               quotes={quotes}
+              fxRatesToSek={fxRatesToSek}
               dividends={dividends}
               loadingSheet={loadingSheet}
               darkMode={darkMode}
@@ -1729,6 +1818,7 @@ export default function App() {
               hasEtfsTab={Boolean(etfsTab)}
               etfsTabName={etfsTab?.title || null}
               quotes={quotes}
+              fxRatesToSek={fxRatesToSek}
               connectedSheet={connectedSheet}
               loading={loadingSheet}
               darkMode={darkMode}

@@ -7,6 +7,7 @@ import {
   TradeLiveMetrics,
   WatchlistMetrics,
 } from '../types/portfolio';
+import { inferCurrencyFromTicker, normalizeCurrencyCode } from '../utils/avanzaFees';
 
 // Fallback baseline prices used ONLY when neither backend nor snapshot is reachable
 const BASELINE_PRICES: Record<string, { name: string; price: number; currency: string; exchange: string }> = {
@@ -117,11 +118,10 @@ function resolveSnapshotSymbol(symbol: string): string {
   return SYMBOL_ALIASES[upper] || upper;
 }
 
-function normalizeCurrency(raw: unknown): string {
+function normalizeCurrency(raw: unknown, symbol?: string): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
-  if (!s) return 'USD';
-  if (s === 'GBp') return 'GBP';
-  return s.toUpperCase();
+  if (!s) return symbol ? inferCurrencyFromTicker(symbol) : 'USD';
+  return normalizeCurrencyCode(s);
 }
 
 function loadSnapshotIndex(forceReload = false): Promise<SnapshotIndex | null> {
@@ -189,7 +189,7 @@ function generateFallbackQuote(symbol: string): MarketQuote {
   const upper = symbol.trim().toUpperCase();
   const known = BASELINE_PRICES[upper];
   const basePrice = known?.price || 150.0;
-  const currency = known?.currency || (upper.endsWith('.ST') ? 'SEK' : 'USD');
+  const currency = inferCurrencyFromTicker(upper, known?.currency);
   const exchange = known?.exchange || (upper.endsWith('.ST') ? 'NASDAQ OMX' : 'NYSE');
   const name = known?.name || upper;
 
@@ -209,6 +209,7 @@ function generateFallbackQuote(symbol: string): MarketQuote {
     marketTime: Date.now(),
     marketState: 'CLOSED',
     sparkline: [],
+    isFallback: true,
   };
 }
 
@@ -331,11 +332,15 @@ export async function fetchFxRates(currencies: string[]): Promise<Record<string,
     USD: 10.50,
     EUR: 11.23,
     INR: 0.113,
-    GBP: 13.80,
-    NOK: 0.98,
-    DKK: 1.54,
-    CAD: 7.65,
-    CHF: 12.20,
+    GBP: 13.42,
+    NOK: 1.05,
+    DKK: 1.50,
+    CAD: 7.31,
+    CHF: 12.16,
+    JPY: 0.065,
+    HKD: 1.34,
+    SGD: 8.08,
+    AUD: 6.70,
   };
   const result: Record<string, number> = { SEK: 1 };
   unique.forEach((c) => {
@@ -360,7 +365,7 @@ export async function fetchLiveTradeMetrics(
       if (res.ok) {
         const data = (await res.json()) as Partial<TradeLiveMetrics>;
         if (typeof data?.price === 'number' && data.price >= 0) {
-          const currency = normalizeCurrency(data.currency || fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD'));
+          const currency = normalizeCurrency(data.currency || fallbackCurrency, clean);
           const fxToSek = currency === 'SEK' ? 1 : typeof data.fxToSek === 'number' && data.fxToSek > 0 ? data.fxToSek : 1;
           const price = data.price > 0 ? data.price : fallbackPrice || 0;
           return {
@@ -386,10 +391,10 @@ export async function fetchLiveTradeMetrics(
   // Fallback (e.g., static GitHub Pages host): compute RSI14, FX-to-SEK & P/E from snapshot/chart
   const [chart, fxMap, snapshot] = await Promise.all([
     fetchMarketChart(clean, '3mo').catch(() => null),
-    fetchFxRates([fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD')]).catch(() => ({ SEK: 1 } as Record<string, number>)),
+    fetchFxRates([inferCurrencyFromTicker(clean, fallbackCurrency)]).catch(() => ({ SEK: 1 } as Record<string, number>)),
     loadSnapshotIndex().catch(() => null),
   ]);
-  const currency = normalizeCurrency(chart?.currency || fallbackCurrency || (clean.endsWith('.ST') ? 'SEK' : 'USD'));
+  const currency = normalizeCurrency(chart?.currency || fallbackCurrency, clean);
   const fxRates = currency === 'SEK' ? fxMap : await fetchFxRates([currency]).catch(() => fxMap);
   const fxToSek = currency === 'SEK' ? 1 : fxRates[currency] || 1;
   const price = fallbackPrice && fallbackPrice > 0 ? fallbackPrice : chart?.price || 0;
@@ -925,7 +930,7 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
     {
       symbol: meta.symbol || symbol,
       name: meta.longName || meta.shortName || symbol,
-      currency: normalizeCurrency(meta.currency),
+      currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price,
     },

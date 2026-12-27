@@ -82,10 +82,18 @@ const MARKET_LABELS: Record<AvanzaMarket, string> = {
   EUROPE_OTHER: 'Europe / International',
 };
 
+export function normalizeCurrencyCode(raw?: string | null): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return 'USD';
+  if (s === 'GBp' || s === 'GBX') return 'GBP';
+  if (s === 'ILA') return 'ILS';
+  if (s === 'ZAc' || s === 'ZAC') return 'ZAR';
+  return s.toUpperCase();
+}
+
 export function inferCurrencyFromTicker(ticker: string, quoteCurrency?: string): string {
-  if (quoteCurrency) {
-    if (quoteCurrency === 'GBp') return 'GBP';
-    return quoteCurrency.toUpperCase();
+  if (quoteCurrency && quoteCurrency.trim()) {
+    return normalizeCurrencyCode(quoteCurrency);
   }
   const upper = ticker.trim().toUpperCase();
   if (upper.endsWith('.ST')) return 'SEK';
@@ -102,17 +110,91 @@ export function inferCurrencyFromTicker(ticker: string, quoteCurrency?: string):
     upper.endsWith('.BR') ||
     upper.endsWith('.VI') ||
     upper.endsWith('.IR') ||
-    upper.endsWith('.LS')
+    upper.endsWith('.LS') ||
+    upper.endsWith('.HA') ||
+    upper.endsWith('.MU') ||
+    upper.endsWith('.DU') ||
+    upper.endsWith('.SG') ||
+    upper.endsWith('.BE') ||
+    upper.endsWith('.AT')
   ) {
     return 'EUR';
   }
-  if (upper.endsWith('.L')) return 'GBP';
-  if (upper.endsWith('.TO') || upper.endsWith('.V') || upper.endsWith('.CN')) return 'CAD';
-  if (upper.endsWith('.SW')) return 'CHF';
+  if (upper.endsWith('.L') || upper.endsWith('.IL')) return 'GBP';
+  if (upper.endsWith('.TO') || upper.endsWith('.V') || upper.endsWith('.CN') || upper.endsWith('.NE')) {
+    return 'CAD';
+  }
+  if (upper.endsWith('.SW') || upper.endsWith('.S')) return 'CHF';
+  if (upper.endsWith('.NS') || upper.endsWith('.BO')) return 'INR';
   if (upper.endsWith('.T')) return 'JPY';
   if (upper.endsWith('.HK')) return 'HKD';
   if (upper.endsWith('.AX')) return 'AUD';
+  if (upper.endsWith('.NZ')) return 'NZD';
+  if (upper.endsWith('.SI')) return 'SGD';
+  if (upper.endsWith('.KS') || upper.endsWith('.KQ')) return 'KRW';
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO')) return 'TWD';
+  if (upper.endsWith('.SS') || upper.endsWith('.SZ')) return 'CNY';
+  if (upper.endsWith('.SA')) return 'BRL';
+  if (upper.endsWith('.MX')) return 'MXN';
+  if (upper.endsWith('.WA')) return 'PLN';
+  if (upper.endsWith('.PR')) return 'CZK';
+  if (upper.endsWith('.IS')) return 'TRY';
+  if (upper.endsWith('.JO')) return 'ZAR';
+  if (upper.endsWith('.SR')) return 'SAR';
+  if (upper.endsWith('.TA')) return 'ILS';
+  if (upper.endsWith('.JK')) return 'IDR';
+  if (upper.endsWith('.BK')) return 'THB';
+  if (upper.endsWith('.KL')) return 'MYR';
+  if (upper.endsWith('.BA')) return 'ARS';
+  if (upper.endsWith('.SN')) return 'CLP';
+
+  const pairMatch = upper.match(/-(SEK|EUR|GBP|INR|NOK|DKK|CAD|CHF|JPY|HKD|SGD|AUD|NZD|CNY)$/);
+  if (pairMatch?.[1]) return pairMatch[1];
+
   return 'USD';
+}
+
+/**
+ * Resolves the appropriate currency for a stock holding/trade:
+ * 1. Verified live/snapshot quote currency (ignores synthetic fallback USD quotes)
+ * 2. Exchange suffix inferred from ticker when non-USD (e.g. .ST -> SEK, .NS -> INR, .DE -> EUR)
+ * 3. Recorded currency column from the Google Sheet row
+ * 4. Fallback USD
+ */
+export function resolveSecurityCurrency(
+  ticker: string,
+  quote?: { currency?: string; isFallback?: boolean } | null,
+  recordedCurrency?: string
+): string {
+  if (quote && !quote.isFallback && quote.currency && quote.currency.trim()) {
+    return normalizeCurrencyCode(quote.currency);
+  }
+  const suffixCurrency = inferCurrencyFromTicker(ticker);
+  if (suffixCurrency !== 'USD') {
+    return suffixCurrency;
+  }
+  if (recordedCurrency && recordedCurrency.trim()) {
+    return normalizeCurrencyCode(recordedCurrency);
+  }
+  return 'USD';
+}
+
+/**
+ * Resolves the appropriate currency for mutual fund / ETF holdings where a fund
+ * traded on an international exchange may be explicitly denominated in e.g. USD or EUR.
+ */
+export function resolveFundCurrency(
+  ticker: string,
+  quote?: { currency?: string; isFallback?: boolean } | null,
+  recordedCurrency?: string
+): string {
+  if (quote && !quote.isFallback && quote.currency && quote.currency.trim()) {
+    return normalizeCurrencyCode(quote.currency);
+  }
+  if (recordedCurrency && recordedCurrency.trim()) {
+    return normalizeCurrencyCode(recordedCurrency);
+  }
+  return inferCurrencyFromTicker(ticker);
 }
 
 function detectAvanzaMarket(ticker: string, currency: string): AvanzaMarket {

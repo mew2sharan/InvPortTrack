@@ -18,6 +18,7 @@ import {
   AVANZA_COURTAGE_CLASSES,
   calculateAvanzaFee,
   inferCurrencyFromTicker,
+  resolveSecurityCurrency,
 } from '../utils/avanzaFees';
 import { formatCurrency } from '../utils/portfolioMath';
 import {
@@ -225,8 +226,8 @@ export function TradeModal({
   const localCurrency = useMemo(() => {
     const clean = ticker.trim().toUpperCase();
     const q = liveQuote || existingQuotes[clean];
-    return inferCurrencyFromTicker(clean || 'AAPL', q?.currency);
-  }, [ticker, liveQuote, existingQuotes]);
+    return resolveSecurityCurrency(clean || 'AAPL', q, editingTrade?.currency);
+  }, [ticker, liveQuote, existingQuotes, editingTrade?.currency]);
 
   const canonicalStockName = useMemo(() => {
     const clean = ticker.trim().toUpperCase();

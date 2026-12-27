@@ -98,6 +98,7 @@ export interface MarketQuote {
   marketTime: number;
   marketState: string;
   sparkline: SparkPoint[];
+  isFallback?: boolean;
 }
 
 export interface ChartPoint {

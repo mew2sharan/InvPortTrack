@@ -31,6 +31,7 @@ import {
   QuoteSource,
   searchMarketTickers,
 } from '../services/marketApi';
+import { inferCurrencyFromTicker } from '../utils/avanzaFees';
 import { formatCurrency, formatPercent } from '../utils/portfolioMath';
 import {
   registerCanonicalStockName,
@@ -884,7 +885,8 @@ export function WatchlistView({
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                 {rows.map(({ item, m, displayName }) => {
                   const sym = item.ticker.toUpperCase();
-                  const currency = m?.currency || item.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD');
+                  const verifiedMetricCur = m && m.source !== 'fallback' ? m.currency : undefined;
+                  const currency = inferCurrencyFromTicker(sym, verifiedMetricCur || item.currency);
                   const finCurrency = m?.financialCurrency || currency;
                   const isExpanded = expandedTicker === sym;
                   const sma50Delta = m ? formatPriceDelta(m.price, m.sma50) : null;

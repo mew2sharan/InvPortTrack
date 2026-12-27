@@ -18,6 +18,7 @@ import {
   Trade,
 } from '../types/portfolio';
 import { fetchFxRates, fetchMarketChart } from '../services/marketApi';
+import { convertAmount } from '../utils/fundMath';
 import {
   formatCurrency,
   formatPercent,
@@ -54,6 +55,7 @@ interface OverviewSectionProps {
   holdings: Holding[];
   trades: Trade[];
   quotes: Record<string, MarketQuote>;
+  fxRatesToSek?: Record<string, number>;
   dividends?: DividendRecord[];
   loadingSheet: boolean;
   darkMode: boolean;
@@ -67,6 +69,7 @@ export function OverviewSection({
   holdings,
   trades,
   quotes,
+  fxRatesToSek: fxProp,
   dividends = [],
   loadingSheet,
   darkMode,
@@ -93,14 +96,31 @@ export function OverviewSection({
   const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
   const leadTicker = holdings[0]?.ticker || '^GSPC';
 
-  const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number> | null>(null);
-  const [loadingFx, setLoadingFx] = useState(true);
+  const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number> | null>(fxProp ?? null);
+  const [loadingFx, setLoadingFx] = useState(!fxProp);
+
+  const fxSymbolsKey = useMemo(() => {
+    const set = new Set<string>(['USD', 'EUR', 'INR']);
+    holdings.forEach((h) => {
+      if (h.currency) set.add(h.currency.toUpperCase());
+    });
+    if (summary.currency) set.add(summary.currency.toUpperCase());
+    return Array.from(set).sort().join(',');
+  }, [holdings, summary.currency]);
+
+  useEffect(() => {
+    if (fxProp) {
+      setFxRatesToSek(fxProp);
+      setLoadingFx(false);
+    }
+  }, [fxProp]);
 
   useEffect(() => {
     let active = true;
+    const currencies = fxSymbolsKey.split(',').filter(Boolean);
     const loadFx = async () => {
       try {
-        const rates = await fetchFxRates(['USD', 'EUR', 'INR']);
+        const rates = await fetchFxRates(currencies);
         if (active) setFxRatesToSek(rates);
       } catch {
         // Keep previous rates if transient error
@@ -116,7 +136,12 @@ export function OverviewSection({
       active = false;
       window.clearInterval(id);
     };
-  }, []);
+  }, [fxSymbolsKey]);
+
+  const activeFx = useMemo(
+    () => fxRatesToSek || fxProp || { SEK: 1 },
+    [fxRatesToSek, fxProp]
+  );
 
   const fxPairs = useMemo(() => {
     const usdToSek = fxRatesToSek?.USD;
@@ -185,13 +210,21 @@ export function OverviewSection({
       if (hDivs.length === 0) continue;
       hDivs.sort((a, b) => b.date.localeCompare(a.date));
       const latest = hDivs[0];
-      const annualSum = hDivs.reduce((acc, d) => acc + d.netAmount, 0);
+      const annualSum = hDivs.reduce(
+        (acc, d) => acc + convertAmount(d.netAmount, d.currency || h.currency, summary.currency, activeFx),
+        0
+      );
       const frequency = hDivs.length >= 4 ? 4 : hDivs.length >= 12 ? 12 : hDivs.length >= 2 ? 2 : 1;
-      const projectedAnnual = latest.netAmount * frequency;
+      const projectedAnnual = convertAmount(
+        latest.netAmount * frequency,
+        latest.currency || h.currency,
+        summary.currency,
+        activeFx
+      );
       totalAnnualProjected += Math.max(annualSum, projectedAnnual);
     }
     return totalAnnualProjected / 12;
-  }, [dividends, holdings]);
+  }, [dividends, holdings, summary.currency, activeFx]);
 
   useEffect(() => {
     let active = true;
@@ -225,12 +258,14 @@ export function OverviewSection({
     if (holdings.length === 0) return [];
     const top = holdings.slice(0, 7).map((h, i) => ({
       name: h.ticker,
-      value: Number(h.marketValue.toFixed(2)),
+      value: Number(convertAmount(h.marketValue, h.currency, summary.currency, activeFx).toFixed(2)),
       weight: h.weight,
       color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length],
     }));
     if (holdings.length > 7) {
-      const restVal = holdings.slice(7).reduce((acc, h) => acc + h.marketValue, 0);
+      const restVal = holdings
+        .slice(7)
+        .reduce((acc, h) => acc + convertAmount(h.marketValue, h.currency, summary.currency, activeFx), 0);
       const restWeight = holdings.slice(7).reduce((acc, h) => acc + h.weight, 0);
       top.push({
         name: 'Other',
@@ -240,7 +275,7 @@ export function OverviewSection({
       });
     }
     return top;
-  }, [holdings]);
+  }, [holdings, summary.currency, activeFx]);
 
   const sectorData = useMemo(() => {
     if (holdings.length === 0) return [];
@@ -248,9 +283,10 @@ export function OverviewSection({
     let totalVal = 0;
     for (const h of holdings) {
       const sector = inferSectorForTicker(h.ticker, h.name);
+      const val = convertAmount(h.marketValue, h.currency, summary.currency, activeFx);
       const prev = map.get(sector) || 0;
-      map.set(sector, prev + h.marketValue);
-      totalVal += h.marketValue;
+      map.set(sector, prev + val);
+      totalVal += val;
     }
     const SECTOR_COLORS = [
       '#2563eb',
@@ -272,7 +308,7 @@ export function OverviewSection({
         color: SECTOR_COLORS[i % SECTOR_COLORS.length],
       }))
       .sort((a, b) => b.value - a.value);
-  }, [holdings]);
+  }, [holdings, summary.currency, activeFx]);
 
   const countryData = useMemo(() => {
     if (holdings.length === 0) return [];
@@ -280,9 +316,10 @@ export function OverviewSection({
     let totalVal = 0;
     for (const h of holdings) {
       const country = inferCountryForTicker(h.ticker, h.currency);
+      const val = convertAmount(h.marketValue, h.currency, summary.currency, activeFx);
       const prev = map.get(country) || 0;
-      map.set(country, prev + h.marketValue);
-      totalVal += h.marketValue;
+      map.set(country, prev + val);
+      totalVal += val;
     }
     const COUNTRY_COLORS = [
       '#2563eb',
@@ -304,7 +341,7 @@ export function OverviewSection({
         color: COUNTRY_COLORS[i % COUNTRY_COLORS.length],
       }))
       .sort((a, b) => b.value - a.value);
-  }, [holdings]);
+  }, [holdings, summary.currency, activeFx]);
 
   const isDayPositive = summary.dayChange >= 0;
   const isUnrealizedPositive = summary.unrealizedPnl >= 0;
@@ -340,7 +377,7 @@ export function OverviewSection({
             {loadingSheet ? (
               <div className="h-8 w-36 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
             ) : (
-              formatCurrency(summary.totalValue)
+              formatCurrency(summary.totalValue, summary.currency)
             )}
           </div>
           <div className="mt-2 flex items-center gap-1.5 font-mono text-xs tabular-nums">
@@ -351,7 +388,7 @@ export function OverviewSection({
                   : 'font-medium text-rose-600 dark:text-rose-400'
               }
             >
-              {isDayPositive ? '▲' : '▼'} {formatSignedCurrency(summary.dayChange)} (
+              {isDayPositive ? '▲' : '▼'} {formatSignedCurrency(summary.dayChange, summary.currency)} (
               {formatPercent(summary.dayChangePercent)})
             </span>
             <span className="font-sans text-slate-500 dark:text-slate-400">today</span>
@@ -372,12 +409,12 @@ export function OverviewSection({
             {loadingSheet ? (
               <div className="h-8 w-32 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
             ) : (
-              formatSignedCurrency(summary.unrealizedPnl)
+              formatSignedCurrency(summary.unrealizedPnl, summary.currency)
             )}
           </div>
           <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
             {isUnrealizedPositive ? '▲' : '▼'} {formatPercent(summary.unrealizedPnlPercent)}
-            {' · '}Basis {formatCurrency(summary.totalCostBasis)}
+            {' · '}Basis {formatCurrency(summary.totalCostBasis, summary.currency)}
           </div>
         </div>
 
@@ -397,11 +434,11 @@ export function OverviewSection({
             {loadingSheet ? (
               <div className="h-8 w-28 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
             ) : (
-              formatSignedCurrency(summary.realizedPnl)
+              formatSignedCurrency(summary.realizedPnl, summary.currency)
             )}
           </div>
           <div className="mt-2 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-            Total fees logged: {formatCurrency(summary.totalFees)}
+            Total fees logged: {formatCurrency(summary.totalFees, summary.currency)}
           </div>
         </div>
 
@@ -422,7 +459,7 @@ export function OverviewSection({
             Monthly Distribution
           </div>
           <div className="mt-2 font-mono text-2xl font-semibold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
-            {formatCurrency(monthlyDistribution)}
+            {formatCurrency(monthlyDistribution, summary.currency)}
           </div>
           <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
             Projected monthly passive income (run-rate)
@@ -699,7 +736,7 @@ export function OverviewSection({
                         fontFamily: 'IBM Plex Mono',
                         color: darkMode ? '#f1f5f9' : '#0f172a',
                       }}
-                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -719,7 +756,7 @@ export function OverviewSection({
                     </div>
                     <div className="flex items-center gap-3 font-mono tabular-nums">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value)}
+                        {formatCurrency(item.value, summary.currency)}
                       </span>
                       <span className="w-12 text-right font-medium text-slate-900 dark:text-slate-100">
                         {item.weight.toFixed(1)}%
@@ -779,7 +816,7 @@ export function OverviewSection({
                         fontFamily: 'IBM Plex Mono',
                         color: darkMode ? '#f1f5f9' : '#0f172a',
                       }}
-                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -799,7 +836,7 @@ export function OverviewSection({
                     </div>
                     <div className="flex items-center gap-2 font-mono tabular-nums">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value)}
+                        {formatCurrency(item.value, summary.currency)}
                       </span>
                       <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
                         {item.weight.toFixed(1)}%
@@ -859,7 +896,7 @@ export function OverviewSection({
                         fontFamily: 'IBM Plex Mono',
                         color: darkMode ? '#f1f5f9' : '#0f172a',
                       }}
-                      formatter={(val: any) => [formatCurrency(Number(val)), 'Value']}
+                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
                     />
                   </PieChart>
                 </ResponsiveContainer>
@@ -879,7 +916,7 @@ export function OverviewSection({
                     </div>
                     <div className="flex items-center gap-2 font-mono tabular-nums">
                       <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value)}
+                        {formatCurrency(item.value, summary.currency)}
                       </span>
                       <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
                         {item.weight.toFixed(1)}%
@@ -985,8 +1022,13 @@ export function OverviewSection({
                       className="cursor-pointer transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                     >
                       <td className="px-5 py-3.5">
-                        <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                          {h.ticker}
+                        <div className="flex items-center gap-1.5 font-mono text-xs">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {h.ticker}
+                          </span>
+                          <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                            {h.currency}
+                          </span>
                         </div>
                         <div className="max-w-[180px] truncate text-xs text-slate-500 dark:text-slate-400">
                           {h.name}

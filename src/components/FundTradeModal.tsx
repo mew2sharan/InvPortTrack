@@ -25,7 +25,7 @@ interface FundTradeModalProps {
 }
 
 const LIVE_QUOTE_MAX_AGE_MS = 10_000;
-const CURRENCY_OPTIONS = ['USD', 'SEK', 'EUR', 'GBP', 'NOK', 'DKK', 'CHF', 'CAD', 'JPY'];
+const CURRENCY_OPTIONS = ['USD', 'SEK', 'EUR', 'GBP', 'INR', 'NOK', 'DKK', 'CHF', 'CAD', 'JPY', 'HKD', 'SGD', 'AUD'];
 
 function formatQuoteTime(timestamp: number): string {
   return new Date(timestamp).toLocaleTimeString([], {

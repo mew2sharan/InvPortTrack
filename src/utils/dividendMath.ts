@@ -1,4 +1,5 @@
 import { DividendInfo, DividendRecord, Trade } from '../types/portfolio';
+import { inferCurrencyFromTicker } from './avanzaFees';
 
 export function defaultWithholdingRate(ticker: string, currency: string): number {
   const upper = ticker.toUpperCase();
@@ -55,7 +56,7 @@ export function computeMissingHistoricalDividends(
     const info = dividendInfoMap[ticker];
     if (!info || !info.payouts || info.payouts.length === 0) continue;
 
-    const currency = info.currency || (ticker.endsWith('.ST') ? 'SEK' : 'USD');
+    const currency = inferCurrencyFromTicker(ticker, info.currency);
     const taxRate = defaultWithholdingRate(ticker, currency);
 
     for (const payout of info.payouts) {

@@ -4,7 +4,7 @@ import { AvanzaCourtageClass, MarketQuote, Trade } from '../types/portfolio';
 import {
   AVANZA_COURTAGE_CLASSES,
   calculateAvanzaFee,
-  inferCurrencyFromTicker,
+  resolveSecurityCurrency,
 } from '../utils/avanzaFees';
 import { formatCurrency, formatShares } from '../utils/portfolioMath';
 import { getDisplayStockName } from '../utils/stockNameResolver';
@@ -76,7 +76,7 @@ export function TransactionsView({
     const lines = [
       header.join(','),
       ...filtered.map((t) => {
-        const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
+        const currency = resolveSecurityCurrency(t.ticker, quotes[t.ticker], t.currency);
         const fullName = getDisplayStockName(t, quotes, trades);
         const avanzaFee = calculateAvanzaFee({
           ticker: t.ticker,
@@ -230,7 +230,7 @@ export function TransactionsView({
               {filtered.map((t) => {
                 const isBuy = t.type === 'BUY';
                 const fullName = getDisplayStockName(t, quotes, trades);
-                const currency = t.currency || inferCurrencyFromTicker(t.ticker, quotes[t.ticker]?.currency);
+                const currency = resolveSecurityCurrency(t.ticker, quotes[t.ticker], t.currency);
                 const feeBreakdown = calculateAvanzaFee({
                   ticker: t.ticker,
                   currency,

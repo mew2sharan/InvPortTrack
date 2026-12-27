@@ -5,22 +5,31 @@ import {
   FundRecord,
   MarketQuote,
 } from '../types/portfolio';
-import { inferCurrencyFromTicker } from './avanzaFees';
+import { inferCurrencyFromTicker, resolveFundCurrency } from './avanzaFees';
 
 const FALLBACK_RATES_TO_SEK: Record<string, number> = {
   SEK: 1,
-  USD: 10.6,
-  EUR: 11.4,
-  GBP: 13.4,
-  NOK: 0.98,
-  DKK: 1.53,
-  CAD: 7.6,
-  CHF: 12.0,
-  JPY: 0.07,
-  HKD: 1.36,
-  SGD: 7.9,
-  INR: 0.125,
-  AUD: 6.9,
+  USD: 10.5,
+  EUR: 11.23,
+  GBP: 13.42,
+  NOK: 1.05,
+  DKK: 1.5,
+  CAD: 7.31,
+  CHF: 12.16,
+  JPY: 0.065,
+  HKD: 1.34,
+  SGD: 8.08,
+  INR: 0.113,
+  AUD: 6.7,
+  NZD: 6.0,
+  CNY: 1.45,
+  KRW: 0.0074,
+  TWD: 0.32,
+  BRL: 1.75,
+  MXN: 0.52,
+  PLN: 2.6,
+  TRY: 0.3,
+  ZAR: 0.58,
 };
 
 export function convertAmount(
@@ -102,7 +111,7 @@ export function computeFundPortfolio(
   for (const rec of ordered) {
     const ticker = rec.ticker.trim().toUpperCase();
     const quote = quotes[ticker];
-    const currency = inferCurrencyFromTicker(ticker, rec.currency || quote?.currency);
+    const currency = resolveFundCurrency(ticker, quote, rec.currency);
     currencySet.add(currency);
 
     const acc = map.get(ticker) || {
@@ -163,16 +172,20 @@ export function computeFundPortfolio(
     if (acc.units <= 1e-8) continue;
 
     const quote = quotes[ticker];
-    const currency = inferCurrencyFromTicker(ticker, quote?.currency || acc.currency);
-    const currentPrice = quote?.price ?? acc.lastTradePrice;
-    const previousClose = quote?.previousClose ?? currentPrice;
+    const hasLive = Boolean(quote && !quote.isFallback);
+    const currency = resolveFundCurrency(ticker, quote, acc.currency);
+    const currentPrice = hasLive && quote ? quote.price : acc.lastTradePrice;
+    const previousClose = hasLive && quote ? quote.previousClose : currentPrice;
     const avgCost = acc.units > 0 ? acc.costBasis / acc.units : 0;
     const marketValue = acc.units * currentPrice;
     const prevMarketValue = acc.units * previousClose;
     const posDayChange = marketValue - prevMarketValue;
     const posDayChangePct =
-      quote?.changePercent ??
-      (previousClose > 0 ? ((currentPrice - previousClose) / previousClose) * 100 : 0);
+      hasLive && quote
+        ? quote.changePercent
+        : previousClose > 0
+          ? ((currentPrice - previousClose) / previousClose) * 100
+          : 0;
     const totalReturn = marketValue - acc.costBasis;
     const totalReturnPercent = acc.costBasis > 0 ? (totalReturn / acc.costBasis) * 100 : 0;
     const annualFeeLocal = marketValue * (acc.expenseRatio / 100);
@@ -210,8 +223,8 @@ export function computeFundPortfolio(
       expenseRatio: acc.expenseRatio,
       annualFeeEstimate: annualFeeLocal,
       weight: 0,
-      sparkline: quote?.sparkline || [],
-      hasLiveQuote: Boolean(quote),
+      sparkline: hasLive && quote ? quote.sparkline : [],
+      hasLiveQuote: hasLive,
       valueInSummary,
     });
   }

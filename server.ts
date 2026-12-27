@@ -117,10 +117,46 @@ function sanitizeSymbol(raw: string): string | null {
   return trimmed;
 }
 
-function normalizeCurrency(raw: unknown): string {
-  const s = String(raw || 'USD').trim();
-  if (s === 'GBp') return 'GBP';
-  return s.toUpperCase() || 'USD';
+function inferCurrencyFromSuffix(symbol?: string): string {
+  const upper = (symbol || '').trim().toUpperCase();
+  if (!upper) return 'USD';
+  if (upper.endsWith('.ST')) return 'SEK';
+  if (upper.endsWith('.OL')) return 'NOK';
+  if (upper.endsWith('.CO')) return 'DKK';
+  if (
+    upper.endsWith('.HE') ||
+    upper.endsWith('.DE') ||
+    upper.endsWith('.F') ||
+    upper.endsWith('.PA') ||
+    upper.endsWith('.AS') ||
+    upper.endsWith('.MI') ||
+    upper.endsWith('.MC') ||
+    upper.endsWith('.BR') ||
+    upper.endsWith('.VI') ||
+    upper.endsWith('.IR') ||
+    upper.endsWith('.LS')
+  ) {
+    return 'EUR';
+  }
+  if (upper.endsWith('.L') || upper.endsWith('.IL')) return 'GBP';
+  if (upper.endsWith('.TO') || upper.endsWith('.V') || upper.endsWith('.CN')) return 'CAD';
+  if (upper.endsWith('.SW') || upper.endsWith('.S')) return 'CHF';
+  if (upper.endsWith('.NS') || upper.endsWith('.BO')) return 'INR';
+  if (upper.endsWith('.T')) return 'JPY';
+  if (upper.endsWith('.HK')) return 'HKD';
+  if (upper.endsWith('.AX')) return 'AUD';
+  if (upper.endsWith('.SI')) return 'SGD';
+  if (upper.endsWith('.KS') || upper.endsWith('.KQ')) return 'KRW';
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO')) return 'TWD';
+  if (upper.endsWith('.SS') || upper.endsWith('.SZ')) return 'CNY';
+  return 'USD';
+}
+
+function normalizeCurrency(raw: unknown, symbol?: string): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return inferCurrencyFromSuffix(symbol);
+  if (s === 'GBp' || s === 'GBX') return 'GBP';
+  return s.toUpperCase() || inferCurrencyFromSuffix(symbol);
 }
 
 function formatChartDate(unixSec: number, range: string): string {
@@ -357,7 +393,7 @@ async function fetchYahooQuote(symbol: string, fresh = false): Promise<MarketQuo
     const data: MarketQuoteResponse = {
       symbol: meta.symbol || symbol,
       name: meta.longName || meta.shortName || symbol,
-      currency: normalizeCurrency(meta.currency),
+      currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price: Number(rawPrice.toFixed(4)),
       previousClose: Number(rawPrevClose.toFixed(4)),
@@ -503,7 +539,7 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
     const data: MarketChartResponse = {
       symbol: meta.symbol || symbol,
       name: meta.longName || meta.shortName || symbol,
-      currency: normalizeCurrency(meta.currency),
+      currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price,
       previousClose: Number(baseClose.toFixed(4)),
@@ -1091,7 +1127,7 @@ async function createServer() {
       fetchYahooChart(sym, '3mo'),
     ]);
 
-    const currency = normalizeCurrency(quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD'));
+    const currency = normalizeCurrency(quote?.currency || chart?.currency, sym);
     const fxRateRaw = await fetchRateToSek(currency);
     const fxToSek = currency === 'SEK' ? 1 : fxRateRaw && fxRateRaw > 0 ? Number(fxRateRaw.toFixed(4)) : 1;
     const price = quote?.price ?? chart?.price ?? 0;
@@ -1150,9 +1186,7 @@ async function createServer() {
           forwardPE = peFallback.forwardPE;
         }
 
-        const currency = normalizeCurrency(
-          quote?.currency || chart?.currency || (sym.endsWith('.ST') ? 'SEK' : 'USD')
-        );
+        const currency = normalizeCurrency(quote?.currency || chart?.currency, sym);
 
         // Compute real historical annual P/E series from incomeStatementHistory & 5y price bars
         const peHistory: Array<{ year: string; pe: number }> = [];

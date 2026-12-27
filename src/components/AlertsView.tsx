@@ -8,7 +8,7 @@ import {
   PriceAlertRule,
 } from '../types/portfolio';
 import { BrowserNotificationPermission } from '../services/notifications';
-import { inferCurrencyFromTicker } from '../utils/avanzaFees';
+import { resolveSecurityCurrency } from '../utils/avanzaFees';
 import { formatCurrency, formatPercent, formatTimeShort } from '../utils/portfolioMath';
 
 interface AlertsViewProps {
@@ -67,10 +67,8 @@ export function AlertsView({
     }
   }, [prefillTicker]);
 
-  const inputCurrency = inferCurrencyFromTicker(
-    ticker.trim().toUpperCase() || 'AAPL',
-    quotes[ticker.trim().toUpperCase()]?.currency
-  );
+  const cleanInputTicker = ticker.trim().toUpperCase() || 'AAPL';
+  const inputCurrency = resolveSecurityCurrency(cleanInputTicker, quotes[cleanInputTicker]);
 
   const handleConditionChange = (next: AlertCondition) => {
     setCondition(next);
@@ -315,7 +313,7 @@ export function AlertsView({
             <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {rules.map((rule) => {
                 const live = quotes[rule.ticker];
-                const ruleCurrency = inferCurrencyFromTicker(rule.ticker, live?.currency);
+                const ruleCurrency = resolveSecurityCurrency(rule.ticker, live);
                 return (
                   <div
                     key={rule.id}

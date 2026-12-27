@@ -65,6 +65,7 @@ interface HoldingsViewProps {
   hasEtfsTab: boolean;
   etfsTabName: string | null;
   quotes: Record<string, MarketQuote>;
+  fxRatesToSek?: Record<string, number>;
   connectedSheet: ConnectedSheet | null;
   loading: boolean;
   darkMode: boolean;
@@ -115,6 +116,7 @@ export function HoldingsView({
   hasEtfsTab,
   etfsTabName,
   quotes,
+  fxRatesToSek = { SEK: 1 },
   connectedSheet,
   loading,
   darkMode,
@@ -150,7 +152,7 @@ export function HoldingsView({
     const isMultiCurrency = currencySet.size > 1;
     const baseCurrency =
       currencySet.size === 1 ? Array.from(currencySet)[0] : summary.currency || 'SEK';
-    const fx = { SEK: 1 };
+    const fx = fxRatesToSek;
 
     let stocksValue = 0;
     let mfValue = 0;
@@ -279,7 +281,7 @@ export function HoldingsView({
       etfPct,
       totalCount: rows.length,
     };
-  }, [holdings, mutualFundHoldings, etfHoldings, summary.currency]);
+  }, [holdings, mutualFundHoldings, etfHoldings, summary.currency, fxRatesToSek]);
 
   const filteredUnified = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -670,7 +672,7 @@ export function HoldingsView({
                             <span
                               className={`font-mono text-[11px] font-semibold uppercase tracking-wide ${KIND_TEXT_STYLES[row.kind]}`}
                             >
-                              {KIND_LABELS[row.kind]}
+                              {KIND_LABELS[row.kind]} · {row.currency}
                             </span>
                           </td>
                           <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
@@ -894,8 +896,13 @@ export function HoldingsView({
                         className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       >
                         <td className="px-5 py-3.5">
-                          <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                            {h.ticker}
+                          <div className="flex items-center gap-1.5 font-mono text-xs">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {h.ticker}
+                            </span>
+                            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                              {h.currency}
+                            </span>
                           </div>
                           <div className="max-w-[170px] truncate text-xs text-slate-500 dark:text-slate-400">
                             {h.name}

@@ -110,7 +110,7 @@ const SYMBOLS = [
   'ETH-USD',
 ];
 
-const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF', 'INR', 'HKD', 'SGD', 'JPY'];
+const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF', 'INR', 'HKD', 'SGD', 'JPY', 'AUD'];
 
 const HEADERS = {
   'User-Agent':
@@ -133,9 +133,26 @@ const SA_EXCHANGE_SUFFIX_MAP = {
   MI: 'bit',
 };
 
-function normalizeCurrency(raw) {
-  if (!raw || typeof raw !== 'string') return 'USD';
-  if (raw === 'GBp') return 'GBP';
+function inferCurrencyFromSuffix(symbol = '') {
+  const upper = symbol.trim().toUpperCase();
+  if (upper.endsWith('.ST')) return 'SEK';
+  if (upper.endsWith('.OL')) return 'NOK';
+  if (upper.endsWith('.CO')) return 'DKK';
+  if (/\.(HE|DE|F|PA|AS|MI|MC|BR|VI|IR|LS)$/.test(upper)) return 'EUR';
+  if (upper.endsWith('.L') || upper.endsWith('.IL')) return 'GBP';
+  if (/\.(TO|V|CN)$/.test(upper)) return 'CAD';
+  if (/\.(SW|S)$/.test(upper)) return 'CHF';
+  if (/\.(NS|BO)$/.test(upper)) return 'INR';
+  if (upper.endsWith('.T')) return 'JPY';
+  if (upper.endsWith('.HK')) return 'HKD';
+  if (upper.endsWith('.AX')) return 'AUD';
+  if (upper.endsWith('.SI')) return 'SGD';
+  return 'USD';
+}
+
+function normalizeCurrency(raw, symbol = '') {
+  if (!raw || typeof raw !== 'string') return inferCurrencyFromSuffix(symbol);
+  if (raw === 'GBp' || raw === 'GBX') return 'GBP';
   return raw.toUpperCase();
 }
 
@@ -302,7 +319,7 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
   const upper = symbol.toUpperCase();
   if (upper.startsWith('^') || upper.includes('=F') || upper.endsWith('-USD')) return null;
 
-  const tradeCurrency = chartRes?.meta?.currency || (upper.endsWith('.ST') ? 'SEK' : 'USD');
+  const tradeCurrency = chartRes?.meta?.currency || inferCurrencyFromSuffix(upper);
   const price = chartRes?.meta?.price || 0;
   let result = null;
 

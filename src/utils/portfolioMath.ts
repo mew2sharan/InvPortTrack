@@ -6,20 +6,34 @@ import {
   PortfolioSummary,
   Trade,
 } from '../types/portfolio';
-import { calculateAvanzaFee, inferCurrencyFromTicker } from './avanzaFees';
+import { calculateAvanzaFee, inferCurrencyFromTicker, resolveSecurityCurrency } from './avanzaFees';
 
 const FALLBACK_RATES_TO_SEK: Record<string, number> = {
   SEK: 1,
-  USD: 10.6,
-  EUR: 11.4,
-  GBP: 13.4,
-  NOK: 0.98,
-  DKK: 1.53,
-  CAD: 7.6,
-  CHF: 12.0,
-  JPY: 0.07,
-  HKD: 1.36,
-  AUD: 6.9,
+  USD: 10.5,
+  EUR: 11.23,
+  GBP: 13.42,
+  NOK: 1.05,
+  DKK: 1.5,
+  CAD: 7.31,
+  CHF: 12.16,
+  INR: 0.113,
+  JPY: 0.065,
+  HKD: 1.34,
+  SGD: 8.08,
+  AUD: 6.7,
+  NZD: 6.0,
+  CNY: 1.45,
+  KRW: 0.0074,
+  TWD: 0.32,
+  BRL: 1.75,
+  MXN: 0.52,
+  PLN: 2.6,
+  CZK: 0.45,
+  TRY: 0.3,
+  ZAR: 0.58,
+  SAR: 2.8,
+  ILS: 2.85,
 };
 
 function convertAmount(
@@ -63,7 +77,7 @@ export function computePortfolio(
   for (const trade of orderedTrades) {
     const ticker = trade.ticker.toUpperCase();
     const quote = quotes[ticker];
-    const currency = inferCurrencyFromTicker(ticker, quote?.currency);
+    const currency = resolveSecurityCurrency(ticker, quote, trade.currency);
     currencySet.add(currency);
 
     const acc = map.get(ticker) || {
@@ -74,6 +88,9 @@ export function computePortfolio(
       fees: 0,
       lastTradePrice: trade.price,
     };
+    if (currency !== 'USD' || acc.currency === 'USD') {
+      acc.currency = currency;
+    }
 
     // Always follow Avanza's automatic brokerage & FX fee structure in the stock's local currency
     const avanzaFee = calculateAvanzaFee({
@@ -112,7 +129,7 @@ export function computePortfolio(
   for (const div of dividends) {
     const ticker = div.ticker.toUpperCase();
     const quote = quotes[ticker];
-    const targetCurrency = inferCurrencyFromTicker(ticker, quote?.currency || div.currency);
+    const targetCurrency = resolveSecurityCurrency(ticker, quote, div.currency);
     currencySet.add(targetCurrency);
 
     const convertedToLocal = convertAmount(
@@ -140,10 +157,7 @@ export function computePortfolio(
 
   for (const div of dividends) {
     const ticker = div.ticker.toUpperCase();
-    const divCurrency = inferCurrencyFromTicker(
-      ticker,
-      div.currency || quotes[ticker]?.currency
-    );
+    const divCurrency = resolveSecurityCurrency(ticker, quotes[ticker], div.currency);
     totalDividendsSummary += convertAmount(div.netAmount, divCurrency, summaryCurrency, fxRatesToSek);
   }
 
@@ -156,16 +170,20 @@ export function computePortfolio(
     if (acc.shares <= 1e-8) continue;
 
     const quote = quotes[ticker];
-    const currency = inferCurrencyFromTicker(ticker, quote?.currency || acc.currency);
-    const currentPrice = quote?.price ?? acc.lastTradePrice;
-    const previousClose = quote?.previousClose ?? currentPrice;
+    const hasLive = Boolean(quote && !quote.isFallback);
+    const currency = resolveSecurityCurrency(ticker, quote, acc.currency);
+    const currentPrice = hasLive && quote ? quote.price : acc.lastTradePrice;
+    const previousClose = hasLive && quote ? quote.previousClose : currentPrice;
     const avgCost = acc.shares > 0 ? acc.costBasis / acc.shares : 0;
     const marketValue = acc.shares * currentPrice;
     const prevMarketValue = acc.shares * previousClose;
     const dayChange = marketValue - prevMarketValue;
     const dayChangePercent =
-      quote?.changePercent ??
-      (previousClose > 0 ? ((currentPrice - previousClose) / previousClose) * 100 : 0);
+      hasLive && quote
+        ? quote.changePercent
+        : previousClose > 0
+          ? ((currentPrice - previousClose) / previousClose) * 100
+          : 0;
     const totalReturn = marketValue - acc.costBasis;
     const totalReturnPercent = acc.costBasis > 0 ? (totalReturn / acc.costBasis) * 100 : 0;
 
@@ -206,8 +224,8 @@ export function computePortfolio(
       totalReturnWithDividendsPercent,
       realizedPnl: acc.realizedPnl,
       weight: 0,
-      sparkline: quote?.sparkline || [],
-      hasLiveQuote: Boolean(quote),
+      sparkline: hasLive && quote ? quote.sparkline : [],
+      hasLiveQuote: hasLive,
       valueInSummaryCurrency,
     });
   }
@@ -395,16 +413,21 @@ export function inferSectorForTicker(ticker: string, name = ''): string {
 
 export function inferCountryForTicker(ticker: string, currency: string): string {
   const t = ticker.toUpperCase();
-  if (t.endsWith('.ST')) return 'Sweden';
-  if (t.endsWith('.AS') || t.endsWith('.HE') || t.endsWith('.PA') || t.endsWith('.DE')) return 'Europe';
-  if (t.endsWith('.L')) return 'United Kingdom';
-  if (t.endsWith('.TO')) return 'Canada';
-  if (t.endsWith('.CO') || t.endsWith('.OL')) return 'Nordic / Europe';
-  if (currency === 'SEK') return 'Sweden';
-  if (currency === 'EUR') return 'Europe';
-  if (currency === 'GBP') return 'United Kingdom';
-  if (currency === 'CAD') return 'Canada';
-  if (currency === 'NOK' || currency === 'DKK') return 'Nordic / Europe';
-  if (currency === 'CHF') return 'Switzerland';
+  const c = (currency || inferCurrencyFromTicker(t)).toUpperCase();
+  if (t.endsWith('.ST') || c === 'SEK') return 'Sweden';
+  if (t.endsWith('.NS') || t.endsWith('.BO') || c === 'INR') return 'India';
+  if (t.endsWith('.L') || t.endsWith('.IL') || c === 'GBP') return 'United Kingdom';
+  if (t.endsWith('.TO') || t.endsWith('.V') || t.endsWith('.CN') || t.endsWith('.NE') || c === 'CAD') return 'Canada';
+  if (t.endsWith('.SW') || t.endsWith('.S') || c === 'CHF') return 'Switzerland';
+  if (t.endsWith('.T') || c === 'JPY') return 'Japan';
+  if (t.endsWith('.HK') || c === 'HKD') return 'Hong Kong';
+  if (t.endsWith('.AX') || c === 'AUD') return 'Australia';
+  if (t.endsWith('.SI') || c === 'SGD') return 'Singapore';
+  if (t.endsWith('.KS') || t.endsWith('.KQ') || c === 'KRW') return 'South Korea';
+  if (t.endsWith('.TW') || t.endsWith('.TWO') || c === 'TWD') return 'Taiwan';
+  if (t.endsWith('.SS') || t.endsWith('.SZ') || c === 'CNY') return 'China';
+  if (t.endsWith('.CO') || t.endsWith('.OL') || c === 'NOK' || c === 'DKK') return 'Nordic / Europe';
+  if (/\.(AS|HE|PA|DE|F|MI|MC|BR|VI|IR|LS)$/.test(t) || c === 'EUR') return 'Europe';
+  if (c === 'BRL') return 'Brazil';
   return 'United States';
 }
