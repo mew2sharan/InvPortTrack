@@ -1,7 +1,9 @@
 import {
+  AssetCategory,
   ColumnMapping,
   DividendRecord,
   DriveSpreadsheet,
+  FundRecord,
   SheetTabInfo,
   Trade,
   TradeType,
@@ -28,6 +30,20 @@ export const DIVIDEND_HEADERS = [
   'Notes',
   'Status',
   'PerShare',
+];
+export const MUTUAL_FUNDS_TAB_NAME = 'MutualFunds';
+export const ETFS_TAB_NAME = 'ETFs';
+export const FUND_HEADERS = [
+  'Date',
+  'Ticker',
+  'Name',
+  'Type',
+  'Units',
+  'Price',
+  'Currency',
+  'ExpenseRatio',
+  'Fees',
+  'Notes',
 ];
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
@@ -180,6 +196,18 @@ export async function createPortfolioSpreadsheet(
             gridProperties: { frozenRowCount: 1 },
           },
         },
+        {
+          properties: {
+            title: MUTUAL_FUNDS_TAB_NAME,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+        {
+          properties: {
+            title: ETFS_TAB_NAME,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
       ],
     }),
   });
@@ -187,14 +215,20 @@ export async function createPortfolioSpreadsheet(
   const spreadsheetId = String(created.spreadsheetId);
   const firstSheet = created.sheets?.[0]?.properties;
   const secondSheet = created.sheets?.[1]?.properties;
+  const thirdSheet = created.sheets?.[2]?.properties;
+  const fourthSheet = created.sheets?.[3]?.properties;
   const tabName = String(firstSheet?.title || cleanTab);
   const sheetId = Number(firstSheet?.sheetId ?? 0);
   const dividendSheetId = Number(secondSheet?.sheetId ?? 1);
+  const mutualFundsSheetId = Number(thirdSheet?.sheetId ?? 2);
+  const etfsSheetId = Number(fourthSheet?.sheetId ?? 3);
 
   await initializeTabHeaders(accessToken, spreadsheetId, tabName);
   await initializeDividendHeaders(accessToken, spreadsheetId, DIVIDEND_TAB_NAME);
+  await initializeFundHeaders(accessToken, spreadsheetId, MUTUAL_FUNDS_TAB_NAME);
+  await initializeFundHeaders(accessToken, spreadsheetId, ETFS_TAB_NAME);
 
-  // Apply clean bold header styling so both Trades and Dividends tabs are immediately readable
+  // Apply clean bold header styling so all tabs are immediately readable
   try {
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
@@ -239,6 +273,42 @@ export async function createPortfolioSpreadsheet(
                 fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
               },
             },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: mutualFundsSheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: FUND_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.95, green: 0.94, blue: 0.99 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: etfsSheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: FUND_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.93, green: 0.97, blue: 0.99 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
           ],
         }),
       }
@@ -265,6 +335,18 @@ export async function createPortfolioSpreadsheet(
         title: DIVIDEND_TAB_NAME,
         rowCount: Number(secondSheet?.gridProperties?.rowCount ?? 1000),
         columnCount: Number(secondSheet?.gridProperties?.columnCount ?? 26),
+      },
+      {
+        sheetId: mutualFundsSheetId,
+        title: MUTUAL_FUNDS_TAB_NAME,
+        rowCount: Number(thirdSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(thirdSheet?.gridProperties?.columnCount ?? 26),
+      },
+      {
+        sheetId: etfsSheetId,
+        title: ETFS_TAB_NAME,
+        rowCount: Number(fourthSheet?.gridProperties?.rowCount ?? 1000),
+        columnCount: Number(fourthSheet?.gridProperties?.columnCount ?? 26),
       },
     ],
   };
@@ -819,3 +901,275 @@ export async function deleteDividendFromSheet(
 ): Promise<void> {
   await deleteTradeFromSheet(accessToken, spreadsheetId, sheetId, rowIndex);
 }
+
+function getFundTabMatcher(category: AssetCategory): RegExp {
+  return category === 'MUTUAL_FUND' ? /mutual\s*fund/i : /\betf/i;
+}
+
+export function getDefaultFundTabName(category: AssetCategory): string {
+  return category === 'MUTUAL_FUND' ? MUTUAL_FUNDS_TAB_NAME : ETFS_TAB_NAME;
+}
+
+export async function initializeFundHeaders(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string
+): Promise<void> {
+  const lastCol = colIndexToLetter(FUND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A1:${lastCol}1`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [FUND_HEADERS],
+      }),
+    }
+  );
+}
+
+export async function ensureFundTab(
+  accessToken: string,
+  spreadsheetId: string,
+  existingTabs: SheetTabInfo[],
+  category: AssetCategory
+): Promise<{ tab: SheetTabInfo; created: boolean }> {
+  const matcher = getFundTabMatcher(category);
+  const targetName = getDefaultFundTabName(category);
+  const existing = existingTabs.find((t) => matcher.test(t.title));
+  if (existing) {
+    return { tab: existing, created: false };
+  }
+
+  const res = await googleFetch<any>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: targetName,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const props = res?.replies?.[0]?.addSheet?.properties;
+  const newTab: SheetTabInfo = {
+    sheetId: Number(props?.sheetId ?? 0),
+    title: String(props?.title || targetName),
+    rowCount: Number(props?.gridProperties?.rowCount ?? 1000),
+    columnCount: Number(props?.gridProperties?.columnCount ?? 26),
+  };
+
+  await initializeFundHeaders(accessToken, spreadsheetId, newTab.title);
+
+  try {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId: newTab.sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: FUND_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor:
+                      category === 'MUTUAL_FUND'
+                        ? { red: 0.95, green: 0.94, blue: 0.99 }
+                        : { red: 0.93, green: 0.97, blue: 0.99 },
+                    textFormat: { bold: true },
+                  },
+                },
+                fields: 'userEnteredFormat(backgroundColor,textFormat.bold)',
+              },
+            },
+          ],
+        }),
+      }
+    );
+  } catch {
+    // optional formatting
+  }
+
+  return { tab: newTab, created: true };
+}
+
+export async function readFundsFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabs: SheetTabInfo[],
+  category: AssetCategory
+): Promise<{ records: FundRecord[]; tab: SheetTabInfo | null }> {
+  const matcher = getFundTabMatcher(category);
+  const tab = tabs.find((t) => matcher.test(t.title)) || null;
+  if (!tab) {
+    return { records: [], tab: null };
+  }
+
+  const lastCol = colIndexToLetter(FUND_HEADERS.length - 1);
+  const range = `${escapeTabName(tab.title)}!A1:${lastCol}2000`;
+  const data = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
+    accessToken
+  );
+
+  const rows = data.values || [];
+  if (rows.length === 0) {
+    return { records: [], tab };
+  }
+
+  const headerRow = rows[0].map((h) => String(h || '').trim().toLowerCase());
+  const hasHeader = headerRow.some(
+    (h) => h.includes('ticker') || h.includes('symbol') || h.includes('units') || h.includes('fund')
+  );
+  const startIdx = hasHeader ? 1 : 0;
+
+  const findCol = (patterns: string[], fallback: number): number => {
+    const found = headerRow.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+    return found !== -1 ? found : fallback;
+  };
+
+  const colDate = hasHeader ? findCol(['date'], 0) : 0;
+  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'isin', 'code'], 1) : 1;
+  const colName = hasHeader ? findCol(['name', 'fund', 'title'], 2) : 2;
+  const colType = hasHeader ? findCol(['type', 'side', 'action'], 3) : 3;
+  const colUnits = hasHeader ? findCol(['unit', 'share', 'qty', 'quantity'], 4) : 4;
+  const colPrice = hasHeader ? findCol(['price', 'nav'], 5) : 5;
+  const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 6) : 6;
+  const colExpense = hasHeader ? findCol(['expense', 'ter', 'er', 'ratio'], 7) : 7;
+  const colFees = hasHeader ? findCol(['fee', 'commission', 'courtage'], 8) : 8;
+  const colNotes = hasHeader ? findCol(['note', 'memo', 'comment'], 9) : 9;
+
+  const records: FundRecord[] = [];
+  for (let i = startIdx; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
+
+    const ticker = String(row[colTicker] ?? '')
+      .trim()
+      .toUpperCase();
+    const rawUnits = parseNumericCell(row[colUnits]);
+    const units = Math.abs(rawUnits);
+    const price = Math.abs(parseNumericCell(row[colPrice]));
+
+    if (!ticker || !/^[A-Z0-9.^=-]{1,20}$/.test(ticker) || units <= 0) {
+      continue;
+    }
+
+    const name = String(row[colName] ?? '').trim() || ticker;
+    const type = normalizeTradeType(row[colType], rawUnits);
+    const currency = inferCurrencyFromTicker(
+      ticker,
+      String(row[colCurrency] ?? '').trim() || undefined
+    );
+    const expenseRatio = Math.max(0, parseNumericCell(row[colExpense]));
+    const fees = Math.abs(parseNumericCell(row[colFees]));
+    const date = normalizeDateString(row[colDate]);
+    const notes = String(row[colNotes] ?? '').trim();
+
+    records.push({
+      rowIndex: i + 1,
+      date,
+      ticker,
+      name,
+      category,
+      type,
+      units,
+      price,
+      currency,
+      expenseRatio,
+      fees,
+      notes,
+    });
+  }
+
+  return { records, tab };
+}
+
+function buildFundRowValues(record: Omit<FundRecord, 'rowIndex'>): (string | number)[] {
+  return [
+    record.date,
+    record.ticker.trim().toUpperCase(),
+    record.name.trim() || record.ticker.trim().toUpperCase(),
+    record.type,
+    record.units,
+    record.price,
+    record.currency.toUpperCase(),
+    record.expenseRatio,
+    record.fees,
+    record.notes.trim(),
+  ];
+}
+
+export async function appendFundToSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  record: Omit<FundRecord, 'rowIndex'>
+): Promise<void> {
+  const lastCol = colIndexToLetter(FUND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A:${lastCol}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: [buildFundRowValues(record)],
+      }),
+    }
+  );
+}
+
+export async function updateFundInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  record: FundRecord
+): Promise<void> {
+  const lastCol = colIndexToLetter(FUND_HEADERS.length - 1);
+  const range = `${escapeTabName(tabName)}!A${record.rowIndex}:${lastCol}${record.rowIndex}`;
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range,
+        majorDimension: 'ROWS',
+        values: [buildFundRowValues(record)],
+      }),
+    }
+  );
+}
+
+export async function deleteFundFromSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetId: number,
+  rowIndex: number
+): Promise<void> {
+  await deleteTradeFromSheet(accessToken, spreadsheetId, sheetId, rowIndex);
+}
+

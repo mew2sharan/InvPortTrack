@@ -241,4 +241,72 @@ export interface ConfirmDialogState {
   onConfirm: () => Promise<void> | void;
 }
 
-export type NavSection = 'overview' | 'holdings' | 'trends' | 'transactions' | 'dividends' | 'alerts' | 'sheet';
+export type AssetCategory = 'MUTUAL_FUND' | 'ETF';
+
+export interface FundRecord {
+  rowIndex: number; // 1-based row number in MutualFunds or ETFs sheet tab
+  date: string; // YYYY-MM-DD
+  ticker: string;
+  name: string;
+  category: AssetCategory;
+  type: TradeType;
+  units: number;
+  price: number; // NAV or share price in local currency
+  currency: string;
+  expenseRatio: number; // annual expense ratio % (e.g. 0.03)
+  fees: number; // transaction fee in local currency
+  notes: string;
+}
+
+export interface FundHolding {
+  ticker: string;
+  name: string;
+  category: AssetCategory;
+  exchange: string;
+  currency: string;
+  units: number;
+  avgCost: number;
+  costBasis: number;
+  currentPrice: number;
+  previousClose: number;
+  marketValue: number;
+  dayChange: number;
+  dayChangePercent: number;
+  totalReturn: number;
+  totalReturnPercent: number;
+  realizedPnl: number;
+  expenseRatio: number;
+  annualFeeEstimate: number;
+  weight: number;
+  sparkline: SparkPoint[];
+  hasLiveQuote: boolean;
+}
+
+export interface FundPortfolioSummary {
+  currency: string;
+  isMultiCurrency: boolean;
+  totalValue: number;
+  totalCostBasis: number;
+  unrealizedPnl: number;
+  unrealizedPnlPercent: number;
+  realizedPnl: number;
+  totalFees: number;
+  dayChange: number;
+  dayChangePercent: number;
+  weightedExpenseRatio: number;
+  estimatedAnnualFee: number;
+  holdingsCount: number;
+  tradesCount: number;
+}
+
+export type NavSection =
+  | 'overview'
+  | 'holdings'
+  | 'mutual_funds'
+  | 'etfs'
+  | 'trends'
+  | 'transactions'
+  | 'dividends'
+  | 'alerts'
+  | 'sheet';
+

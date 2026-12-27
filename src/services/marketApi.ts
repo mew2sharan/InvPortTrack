@@ -179,66 +179,101 @@ function generateFallbackQuote(symbol: string): MarketQuote {
   };
 }
 
-export async function fetchMarketQuotes(symbols: string[]): Promise<{
+export type QuoteSource = 'live' | 'snapshot' | 'fallback';
+
+export async function fetchMarketQuotes(
+  symbols: string[],
+  options?: { forceLive?: boolean }
+): Promise<{
   quotes: Record<string, MarketQuote>;
+  sources: Record<string, QuoteSource>;
   failed: string[];
   fetchedAt: number;
+  source: QuoteSource;
 }> {
   const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
   if (unique.length === 0) {
-    return { quotes: {}, failed: [], fetchedAt: Date.now() };
+    return { quotes: {}, sources: {}, failed: [], fetchedAt: Date.now(), source: 'live' };
   }
 
+  const forceLive = Boolean(options?.forceLive);
   const now = Date.now();
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
+  const quotes: Record<string, MarketQuote> = {};
+  const sources: Record<string, QuoteSource> = {};
+  const failed: string[] = [];
+  let fetchedAt = now;
 
   // 1. Live backend API on hosted server / localhost
   if (!isGitHubPages) {
     try {
-      const res = await fetch(`/api/market/quotes?symbols=${encodeURIComponent(unique.join(','))}`);
+      const qs = new URLSearchParams({ symbols: unique.join(',') });
+      if (forceLive) {
+        qs.set('fresh', '1');
+        qs.set('_', String(now));
+      }
+      const res = await fetch(`/api/market/quotes?${qs.toString()}`, {
+        cache: forceLive ? 'no-store' : 'default',
+      });
       if (res.ok) {
         const data = (await res.json()) as {
           quotes?: Record<string, MarketQuote>;
           failed?: string[];
           fetchedAt?: number;
         };
-        if (data?.quotes && Object.keys(data.quotes).length > 0) {
+        if (data?.quotes) {
+          fetchedAt = data.fetchedAt || now;
           Object.entries(data.quotes).forEach(([sym, q]) => {
-            clientQuoteCache.set(sym, { data: q, expiresAt: now + QUOTE_CACHE_TTL_MS });
+            const upper = sym.toUpperCase();
+            quotes[upper] = q;
+            sources[upper] = 'live';
+            clientQuoteCache.set(upper, { data: q, expiresAt: now + QUOTE_CACHE_TTL_MS });
           });
-          return {
-            quotes: data.quotes,
-            failed: data.failed || [],
-            fetchedAt: data.fetchedAt || now,
-          };
+          // Return immediately if all requested symbols came back live
+          if (unique.every((sym) => Boolean(quotes[sym]))) {
+            return { quotes, sources, failed: [], fetchedAt, source: 'live' };
+          }
         }
       }
     } catch {
-      // Fall through to snapshot
+      // Fall through to snapshot for missing symbols
     }
   }
 
-  // 2. Real static market snapshot (GitHub Pages / offline fallback)
-  const snapshot = await loadSnapshotIndex();
-  const quotes: Record<string, MarketQuote> = {};
-  const failed: string[] = [];
+  // 2. Real static market snapshot for any symbols not returned live (GitHub Pages / offline fallback)
+  const missing = unique.filter((sym) => !quotes[sym]);
+  const snapshot = missing.length > 0 ? await loadSnapshotIndex(forceLive) : null;
+  if (Object.keys(quotes).length === 0 && snapshot?.updatedAt) {
+    fetchedAt = snapshot.updatedAt;
+  }
 
-  unique.forEach((sym) => {
+  missing.forEach((sym) => {
     const snapSym = resolveSnapshotSymbol(sym);
     const snapQ = snapshot?.quotes?.[snapSym];
     const cached = clientQuoteCache.get(sym);
     if (snapQ) {
       quotes[sym] = sym === snapSym ? snapQ : { ...snapQ, symbol: sym };
+      sources[sym] = 'snapshot';
       clientQuoteCache.set(sym, { data: quotes[sym], expiresAt: now + QUOTE_CACHE_TTL_MS });
     } else if (cached) {
       quotes[sym] = cached.data;
+      sources[sym] = 'snapshot';
     } else {
       quotes[sym] = generateFallbackQuote(sym);
+      sources[sym] = 'fallback';
       failed.push(sym);
     }
   });
 
-  return { quotes, failed, fetchedAt: snapshot?.updatedAt || now };
+  const allValues = Object.values(sources);
+  const overallSource: QuoteSource = allValues.every((s) => s === 'live')
+    ? 'live'
+    : allValues.some((s) => s === 'snapshot' || s === 'live')
+      ? 'snapshot'
+      : 'fallback';
+
+  return { quotes, sources, failed, fetchedAt, source: overallSource };
 }
 
 export async function fetchFxRates(currencies: string[]): Promise<Record<string, number>> {

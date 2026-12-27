@@ -7,6 +7,8 @@ import {
   DollarSign,
   FilePlus2,
   FileSpreadsheet,
+  Landmark,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -19,11 +21,13 @@ import {
 } from 'lucide-react';
 import {
   AlertEvent,
+  AssetCategory,
   AvanzaCourtageClass,
   ColumnMapping,
   ConfirmDialogState,
   ConnectedSheet,
   DividendRecord,
+  FundRecord,
   MarketQuote,
   NavSection,
   PriceAlertRule,
@@ -36,14 +40,20 @@ import {
   DEFAULT_HEADERS,
   DIVIDEND_TAB_NAME,
   appendDividendsBatchToSheet,
+  appendFundToSheet,
   appendTradeToSheet,
   createPortfolioSpreadsheet,
   deleteDividendFromSheet,
+  deleteFundFromSheet,
   deleteTradeFromSheet,
   ensureDividendsTab,
+  ensureFundTab,
+  getDefaultFundTabName,
   getSpreadsheetMetadata,
   readDividendsFromSheet,
+  readFundsFromSheet,
   readTradesFromSheet,
+  updateFundInSheet,
   updateTradeInSheet,
 } from './services/googleSheets';
 import { fetchMarketQuotes } from './services/marketApi';
@@ -69,6 +79,9 @@ import { MarketTrendsView } from './components/MarketTrendsView';
 import { TransactionsView } from './components/TransactionsView';
 import { DividendHistoryView } from './components/DividendHistoryView';
 import { AlertsView } from './components/AlertsView';
+import { computeFundPortfolio } from './utils/fundMath';
+import { FundPortfolioView } from './components/FundPortfolioView';
+import { FundTradeModal } from './components/FundTradeModal';
 import { TradeModal } from './components/TradeModal';
 import { CreateSheetModal } from './components/CreateSheetModal';
 import { BENCHMARK_SYMBOLS } from './constants/benchmarks';
@@ -83,6 +96,8 @@ const STORAGE_ALERT_PREFS_KEY = 'meridian_alert_prefs';
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'holdings', label: 'Holdings', icon: Briefcase },
+  { id: 'mutual_funds', label: 'Mutual Funds', icon: Landmark },
+  { id: 'etfs', label: 'ETFs', icon: Layers },
   { id: 'trends', label: 'Market Trends', icon: TrendingUp },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'dividends', label: 'Dividend History', icon: DollarSign },
@@ -143,6 +158,12 @@ export default function App() {
   const [dividendTab, setDividendTab] = useState<SheetTabInfo | null>(null);
   const hasDividendsTab = Boolean(dividendTab);
 
+  // Mutual Funds & ETFs ledger state
+  const [mutualFunds, setMutualFunds] = useState<FundRecord[]>([]);
+  const [mutualFundsTab, setMutualFundsTab] = useState<SheetTabInfo | null>(null);
+  const [etfs, setEtfs] = useState<FundRecord[]>([]);
+  const [etfsTab, setEtfsTab] = useState<SheetTabInfo | null>(null);
+
   const [columnMap, setColumnMap] = useState<ColumnMapping>(DEFAULT_COLUMN_MAP);
   const [sheetIsEmpty, setSheetIsEmpty] = useState(false);
   const [hasRecognizedHeaders, setHasRecognizedHeaders] = useState(true);
@@ -155,6 +176,12 @@ export default function App() {
   const [editingTrade, setEditingTrade] = useState<Trade | null>(null);
   const [defaultTradeTicker, setDefaultTradeTicker] = useState('');
   const [createSheetModalOpen, setCreateSheetModalOpen] = useState(false);
+
+  // Mutual Fund / ETF Trade modal state
+  const [fundModalOpen, setFundModalOpen] = useState(false);
+  const [fundModalCategory, setFundModalCategory] = useState<AssetCategory>('MUTUAL_FUND');
+  const [editingFundRecord, setEditingFundRecord] = useState<FundRecord | null>(null);
+  const [defaultFundTicker, setDefaultFundTicker] = useState('');
 
   // Market data & real-time polling state
   const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
@@ -257,9 +284,11 @@ export default function App() {
       setLoadingSheet(true);
       setSheetError(null);
       try {
-        const [tradeRes, divRes] = await Promise.all([
+        const [tradeRes, divRes, mfRes, etfRes] = await Promise.all([
           readTradesFromSheet(token, sheet.spreadsheetId, sheet.tabName),
           readDividendsFromSheet(token, sheet.spreadsheetId, sheet.tabs),
+          readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'MUTUAL_FUND'),
+          readFundsFromSheet(token, sheet.spreadsheetId, sheet.tabs, 'ETF'),
         ]);
         setTrades(tradeRes.trades);
         setColumnMap(tradeRes.columnMap);
@@ -268,6 +297,12 @@ export default function App() {
 
         setDividends(divRes.dividends);
         setDividendTab(divRes.dividendTab);
+
+        setMutualFunds(mfRes.records);
+        setMutualFundsTab(mfRes.tab);
+
+        setEtfs(etfRes.records);
+        setEtfsTab(etfRes.tab);
       } catch (err: any) {
         if (err?.name === 'AuthExpiredError') {
           handleAuthExpired();
@@ -404,14 +439,31 @@ export default function App() {
     [trades, quotes, avanzaClass, dividends]
   );
 
-  // Gather all symbols to stream / load quotes for (all global indexes & gold + holdings)
+  // Compute Mutual Fund & ETF holdings and summaries
+  const { holdings: mutualFundHoldings, summary: mutualFundSummary } = useMemo(
+    () => computeFundPortfolio(mutualFunds, quotes, { SEK: 1 }),
+    [mutualFunds, quotes]
+  );
+
+  const { holdings: etfHoldings, summary: etfSummary } = useMemo(
+    () => computeFundPortfolio(etfs, quotes, { SEK: 1 }),
+    [etfs, quotes]
+  );
+
+  // Gather all symbols to stream / load quotes for (all global indexes & gold + stocks + mutual funds + ETFs)
   const watchedSymbols = useMemo(() => {
     const set = new Set<string>(BENCHMARK_SYMBOLS);
     trades.forEach((t) => {
       if (t.ticker) set.add(t.ticker.trim().toUpperCase());
     });
+    mutualFunds.forEach((r) => {
+      if (r.ticker) set.add(r.ticker.trim().toUpperCase());
+    });
+    etfs.forEach((r) => {
+      if (r.ticker) set.add(r.ticker.trim().toUpperCase());
+    });
     return Array.from(set);
-  }, [trades]);
+  }, [trades, mutualFunds, etfs]);
 
   // Evaluate automated price alerts against newly fetched real-time quotes
   const evaluatePriceAlerts = useCallback(
@@ -689,6 +741,12 @@ export default function App() {
             setTradeModalOpen(false);
             setEditingTrade(null);
             await loadTrades(accessToken, connectedSheet);
+            void fetchMarketQuotes([tradeInput.ticker], { forceLive: true }).then((res) => {
+              const q = res.quotes[tradeInput.ticker.toUpperCase()];
+              if (q && res.sources[tradeInput.ticker.toUpperCase()] !== 'fallback') {
+                setQuotes((prev) => ({ ...prev, [tradeInput.ticker.toUpperCase()]: q }));
+              }
+            });
             pushToast('Trade Updated', `Row #${editingRowIndex} (${tradeInput.ticker}) saved to Google Sheet.`, 'info');
           } catch (err: any) {
             if (err?.name === 'AuthExpiredError') {
@@ -722,6 +780,12 @@ export default function App() {
             );
             setTradeModalOpen(false);
             await loadTrades(accessToken, connectedSheet);
+            void fetchMarketQuotes([tradeInput.ticker], { forceLive: true }).then((res) => {
+              const q = res.quotes[tradeInput.ticker.toUpperCase()];
+              if (q && res.sources[tradeInput.ticker.toUpperCase()] !== 'fallback') {
+                setQuotes((prev) => ({ ...prev, [tradeInput.ticker.toUpperCase()]: q }));
+              }
+            });
             pushToast(
               `${tradeInput.type} Order Recorded`,
               `${tradeInput.shares} ${tradeInput.ticker} appended to "${connectedSheet.title}".`,
@@ -767,6 +831,196 @@ export default function App() {
             return;
           }
           setSheetError(err?.message || 'Failed to delete row from Google Sheet.');
+        }
+      },
+    });
+  };
+
+  // Mutual Fund & ETF CRUD handlers (all Google Sheet writes gated behind ConfirmModal)
+  const handleEnsureFundTab = async (category: AssetCategory) => {
+    if (!accessToken || !connectedSheet) return;
+    const defaultName = getDefaultFundTabName(category);
+    try {
+      await ensureFundTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs, category);
+      const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
+      const refreshed: ConnectedSheet = { ...connectedSheet, tabs: meta.tabs };
+      setConnectedSheet(refreshed);
+      await loadTrades(accessToken, refreshed);
+      pushToast(
+        `${category === 'MUTUAL_FUND' ? 'Mutual Funds' : 'ETFs'} Tab Ready`,
+        `Connected "${defaultName}" tab in "${connectedSheet.title}".`,
+        'info'
+      );
+    } catch (err: any) {
+      if (err?.name === 'AuthExpiredError') {
+        handleAuthExpired();
+        return;
+      }
+      pushToast('Error', err?.message || `Failed to create ${defaultName} tab.`, 'loss');
+    }
+  };
+
+  const handleOpenNewFundTrade = (category: AssetCategory, ticker = '') => {
+    if (!connectedSheet) {
+      setActiveNav('sheet');
+      pushToast(
+        'Select a Google Sheet First',
+        `Connect or create a portfolio Google Sheet before logging ${
+          category === 'MUTUAL_FUND' ? 'mutual funds' : 'ETFs'
+        }.`,
+        'info'
+      );
+      return;
+    }
+    setFundModalCategory(category);
+    setEditingFundRecord(null);
+    setDefaultFundTicker(ticker);
+    setFundModalOpen(true);
+  };
+
+  const handleOpenEditFundRecord = (record: FundRecord) => {
+    setFundModalCategory(record.category);
+    setEditingFundRecord(record);
+    setDefaultFundTicker(record.ticker);
+    setFundModalOpen(true);
+  };
+
+  const handleSubmitFundForm = (
+    recordInput: Omit<FundRecord, 'rowIndex'>,
+    editingRowIndex?: number
+  ) => {
+    if (!accessToken || !connectedSheet) return;
+    const isMutual = recordInput.category === 'MUTUAL_FUND';
+    const catLabel = isMutual ? 'Mutual Fund' : 'ETF';
+    const existingTab = isMutual ? mutualFundsTab : etfsTab;
+    const targetTabName = existingTab?.title || getDefaultFundTabName(recordInput.category);
+    const gross = recordInput.units * recordInput.price;
+    const net = recordInput.type === 'BUY' ? gross + recordInput.fees : Math.max(0, gross - recordInput.fees);
+
+    if (editingRowIndex) {
+      setConfirmRequest({
+        title: `Update ${catLabel} Row #${editingRowIndex}`,
+        description: `Overwrite row #${editingRowIndex} in "${connectedSheet.title}" (${targetTabName})?`,
+        details: [
+          `Order: ${recordInput.type} ${recordInput.units} ${recordInput.ticker} @ ${formatCurrency(recordInput.price, recordInput.currency)}`,
+          `Date: ${recordInput.date} · ER: ${recordInput.expenseRatio}% · Fee: ${formatCurrency(recordInput.fees, recordInput.currency)}`,
+          `Net Total: ${formatCurrency(net, recordInput.currency)}`,
+        ],
+        confirmLabel: 'Update Row in Sheet',
+        variant: 'primary',
+        onConfirm: async () => {
+          try {
+            let activeSheet = connectedSheet;
+            let activeTabName = targetTabName;
+            if (!existingTab) {
+              const ensured = await ensureFundTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs, recordInput.category);
+              const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
+              activeSheet = { ...connectedSheet, tabs: meta.tabs };
+              activeTabName = ensured.tab.title;
+              setConnectedSheet(activeSheet);
+            }
+            await updateFundInSheet(accessToken, activeSheet.spreadsheetId, activeTabName, {
+              ...recordInput,
+              rowIndex: editingRowIndex,
+            });
+            setFundModalOpen(false);
+            setEditingFundRecord(null);
+            await loadTrades(accessToken, activeSheet);
+            void fetchMarketQuotes([recordInput.ticker], { forceLive: true }).then((res) => {
+              const q = res.quotes[recordInput.ticker.toUpperCase()];
+              if (q && res.sources[recordInput.ticker.toUpperCase()] !== 'fallback') {
+                setQuotes((prev) => ({ ...prev, [recordInput.ticker.toUpperCase()]: q }));
+              }
+            });
+            pushToast(`${catLabel} Updated`, `Row #${editingRowIndex} (${recordInput.ticker}) saved.`, 'info');
+          } catch (err: any) {
+            if (err?.name === 'AuthExpiredError') {
+              handleAuthExpired();
+              return;
+            }
+            setSheetError(err?.message || `Failed to update ${catLabel.toLowerCase()} row.`);
+          }
+        },
+      });
+    } else {
+      setConfirmRequest({
+        title: `Log ${catLabel} ${recordInput.type} Order`,
+        description: `Append this transaction to "${connectedSheet.title}" (${targetTabName})?${
+          !existingTab ? ` The "${targetTabName}" tab will be created automatically.` : ''
+        }`,
+        details: [
+          `Order: ${recordInput.type} ${recordInput.units} ${recordInput.ticker} @ ${formatCurrency(recordInput.price, recordInput.currency)}`,
+          `Fund: ${recordInput.name}`,
+          `Date: ${recordInput.date} · ER: ${recordInput.expenseRatio}% · Fee: ${formatCurrency(recordInput.fees, recordInput.currency)}`,
+          `Net Total: ${formatCurrency(net, recordInput.currency)}`,
+        ],
+        confirmLabel: `Save ${catLabel} to Sheet`,
+        variant: 'primary',
+        onConfirm: async () => {
+          try {
+            let activeSheet = connectedSheet;
+            let activeTabName = targetTabName;
+            if (!existingTab) {
+              const ensured = await ensureFundTab(accessToken, connectedSheet.spreadsheetId, connectedSheet.tabs, recordInput.category);
+              const meta = await getSpreadsheetMetadata(accessToken, connectedSheet.spreadsheetId);
+              activeSheet = { ...connectedSheet, tabs: meta.tabs };
+              activeTabName = ensured.tab.title;
+              setConnectedSheet(activeSheet);
+            }
+            await appendFundToSheet(accessToken, activeSheet.spreadsheetId, activeTabName, recordInput);
+            setFundModalOpen(false);
+            await loadTrades(accessToken, activeSheet);
+            void fetchMarketQuotes([recordInput.ticker], { forceLive: true }).then((res) => {
+              const q = res.quotes[recordInput.ticker.toUpperCase()];
+              if (q && res.sources[recordInput.ticker.toUpperCase()] !== 'fallback') {
+                setQuotes((prev) => ({ ...prev, [recordInput.ticker.toUpperCase()]: q }));
+              }
+            });
+            pushToast(
+              `${catLabel} ${recordInput.type} Recorded`,
+              `${recordInput.units} ${recordInput.ticker} appended to "${activeTabName}".`,
+              recordInput.type === 'BUY' ? 'gain' : 'info'
+            );
+          } catch (err: any) {
+            if (err?.name === 'AuthExpiredError') {
+              handleAuthExpired();
+              return;
+            }
+            setSheetError(err?.message || `Failed to save ${catLabel.toLowerCase()} transaction.`);
+          }
+        },
+      });
+    }
+  };
+
+  const handleRequestDeleteFundRecord = (record: FundRecord) => {
+    if (!accessToken || !connectedSheet) return;
+    const isMutual = record.category === 'MUTUAL_FUND';
+    const targetTab = isMutual ? mutualFundsTab : etfsTab;
+    if (!targetTab) return;
+    const catLabel = isMutual ? 'Mutual Fund' : 'ETF';
+
+    setConfirmRequest({
+      title: `Delete ${catLabel} Row #${record.rowIndex}?`,
+      description: `Permanently delete this row from "${connectedSheet.title}" (${targetTab.title})?`,
+      details: [
+        `Sheet Row: #${record.rowIndex}`,
+        `Order: ${record.type} ${record.units} ${record.ticker} @ ${formatCurrency(record.price, record.currency)}`,
+        `Date: ${record.date}`,
+      ],
+      confirmLabel: 'Delete Row',
+      variant: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteFundFromSheet(accessToken, connectedSheet.spreadsheetId, targetTab.sheetId, record.rowIndex);
+          await loadTrades(accessToken, connectedSheet);
+          pushToast(`${catLabel} Deleted`, `Removed ${record.ticker} row #${record.rowIndex}.`, 'loss');
+        } catch (err: any) {
+          if (err?.name === 'AuthExpiredError') {
+            handleAuthExpired();
+            return;
+          }
+          setSheetError(err?.message || `Failed to delete ${catLabel.toLowerCase()} row.`);
         }
       },
     });
@@ -1166,6 +1420,44 @@ export default function App() {
             />
           )}
 
+          {activeNav === 'mutual_funds' && (
+            <FundPortfolioView
+              category="MUTUAL_FUND"
+              records={mutualFunds}
+              holdings={mutualFundHoldings}
+              summary={mutualFundSummary}
+              quotes={quotes}
+              loading={loadingSheet}
+              darkMode={darkMode}
+              connectedSheet={connectedSheet}
+              hasTab={Boolean(mutualFundsTab)}
+              tabName={mutualFundsTab?.title || null}
+              onEnsureTab={() => handleEnsureFundTab('MUTUAL_FUND')}
+              onOpenNewTrade={(sym) => handleOpenNewFundTrade('MUTUAL_FUND', sym)}
+              onEditRecord={handleOpenEditFundRecord}
+              onDeleteRecord={handleRequestDeleteFundRecord}
+            />
+          )}
+
+          {activeNav === 'etfs' && (
+            <FundPortfolioView
+              category="ETF"
+              records={etfs}
+              holdings={etfHoldings}
+              summary={etfSummary}
+              quotes={quotes}
+              loading={loadingSheet}
+              darkMode={darkMode}
+              connectedSheet={connectedSheet}
+              hasTab={Boolean(etfsTab)}
+              tabName={etfsTab?.title || null}
+              onEnsureTab={() => handleEnsureFundTab('ETF')}
+              onOpenNewTrade={(sym) => handleOpenNewFundTrade('ETF', sym)}
+              onEditRecord={handleOpenEditFundRecord}
+              onDeleteRecord={handleRequestDeleteFundRecord}
+            />
+          )}
+
           {activeNav === 'trends' && (
             <MarketTrendsView
               activeSymbol={selectedTrendSymbol}
@@ -1290,11 +1582,39 @@ export default function App() {
         avanzaClass={avanzaClass}
         onChangeAvanzaClass={setAvanzaClass}
         existingQuotes={quotes}
+        onQuoteFetched={(quote) => {
+          setQuotes((prev) => ({ ...prev, [quote.symbol.toUpperCase()]: quote }));
+        }}
         onClose={() => {
           setTradeModalOpen(false);
           setEditingTrade(null);
         }}
         onSubmitTrade={handleSubmitTradeForm}
+      />
+
+      {/* Mutual Fund / ETF Trade Entry / Edit Modal */}
+      <FundTradeModal
+        open={fundModalOpen}
+        category={fundModalCategory}
+        editingRecord={editingFundRecord}
+        defaultTicker={defaultFundTicker}
+        sheetLabel={
+          connectedSheet
+            ? `${connectedSheet.title} · ${
+                (fundModalCategory === 'MUTUAL_FUND' ? mutualFundsTab?.title : etfsTab?.title) ||
+                getDefaultFundTabName(fundModalCategory)
+              }`
+            : 'Google Sheet'
+        }
+        existingQuotes={quotes}
+        onQuoteFetched={(quote) => {
+          setQuotes((prev) => ({ ...prev, [quote.symbol.toUpperCase()]: quote }));
+        }}
+        onClose={() => {
+          setFundModalOpen(false);
+          setEditingFundRecord(null);
+        }}
+        onSubmit={handleSubmitFundForm}
       />
 
       {/* Create Brand-New Google Sheet Modal */}

@@ -270,18 +270,23 @@ function computeTechnicalIndicators(closes: number[]): {
   return { sma50, sma200, rsi14, macd, macdSignal, macdHist };
 }
 
-async function fetchYahooQuote(symbol: string): Promise<MarketQuoteResponse | null> {
+async function fetchYahooQuote(symbol: string, fresh = false): Promise<MarketQuoteResponse | null> {
   const now = Date.now();
-  const cached = quoteCache.get(symbol);
-  if (cached && cached.expiresAt > now) {
-    return cached.data;
+  if (!fresh) {
+    const cached = quoteCache.get(symbol);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
   }
 
   const encoded = encodeURIComponent(symbol);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m&includePrePost=false`;
 
   try {
-    const res = await fetch(url, { headers: YAHOO_HEADERS });
+    const res = await fetch(url, {
+      headers: YAHOO_HEADERS,
+      cache: fresh ? 'no-store' : 'default',
+    });
     if (!res.ok) return null;
     const json = (await res.json()) as any;
     const result = json?.chart?.result?.[0];
@@ -567,7 +572,8 @@ async function createServer() {
       return;
     }
 
-    const settled = await Promise.all(uniqueSymbols.map((sym) => fetchYahooQuote(sym)));
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    const settled = await Promise.all(uniqueSymbols.map((sym) => fetchYahooQuote(sym, fresh)));
     const quotes: Record<string, MarketQuoteResponse> = {};
     const failed: string[] = [];
 
