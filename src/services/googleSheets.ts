@@ -12,6 +12,7 @@ import {
   WatchlistItem,
 } from '../types/portfolio';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
+import { requestSilentToken } from './auth';
 import {
   looksLikeTicker,
   normalizeStockName,
@@ -128,17 +129,32 @@ function escapeTabName(tabName: string): string {
 }
 
 async function googleFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  let token = accessToken;
+  let res = await fetch(url, {
     ...init,
     headers: {
-      Authorization: `Bearer ${accessToken}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
   });
 
   if (res.status === 401) {
-    throw new AuthExpiredError();
+    const renewed = await requestSilentToken();
+    if (renewed) {
+      token = renewed.accessToken;
+      res = await fetch(url, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...(init?.headers || {}),
+        },
+      });
+    }
+    if (res.status === 401) {
+      throw new AuthExpiredError();
+    }
   }
 
   if (!res.ok) {

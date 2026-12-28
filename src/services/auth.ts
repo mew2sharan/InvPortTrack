@@ -32,17 +32,67 @@ let cachedUser: User | null = (() => {
   }
 })();
 
+export const requestSilentToken = async (): Promise<{ user: User; accessToken: string } | null> => {
+  return new Promise((resolve) => {
+    try {
+      const client = (window as any).google?.accounts?.oauth2?.initTokenClient({
+        client_id: CLIENT_ID,
+        scope: WORKSPACE_SCOPES.join(' '),
+        callback: async (response: any) => {
+          if (response.error || !response.access_token) {
+            resolve(null);
+            return;
+          }
+          const token = response.access_token;
+          cachedAccessToken = token;
+          try {
+            localStorage.setItem(STORAGE_TOKEN_KEY, token);
+          } catch {}
+          let user = cachedUser;
+          if (!user) {
+            user = await fetchGoogleUserInfo(token);
+            cachedUser = user;
+            try {
+              localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(user));
+            } catch {}
+          }
+          resolve({ user, accessToken: token });
+        },
+      });
+      if (!client) {
+        resolve(null);
+        return;
+      }
+      client.requestAccessToken({ prompt: 'none' });
+    } catch {
+      resolve(null);
+    }
+  });
+};
+
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: (user: User | null) => void
 ) => {
   if (cachedAccessToken && cachedUser) {
     onAuthSuccess?.(cachedUser, cachedAccessToken);
+    requestSilentToken().then((res) => {
+      if (res) {
+        onAuthSuccess?.(res.user, res.accessToken);
+      }
+    });
+  } else if (cachedUser) {
+    requestSilentToken().then((res) => {
+      if (res) {
+        onAuthSuccess?.(res.user, res.accessToken);
+      } else {
+        onAuthFailure?.(cachedUser);
+      }
+    });
   } else {
     onAuthFailure?.(cachedUser);
   }
 
-  // Return unsubscribe cleanup function stub
   return () => {};
 };
 
