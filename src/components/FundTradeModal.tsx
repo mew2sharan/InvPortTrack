@@ -11,6 +11,7 @@ import { fetchMarketQuotes, QuoteSource, searchMarketTickers } from '../services
 import { getPresetsForCategory, lookupPresetExpenseRatio } from '../utils/fundMath';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
 import { formatCurrency } from '../utils/portfolioMath';
+import { resolveAliasTicker, resolveCanonicalStockName } from '../utils/stockNameResolver';
 
 interface FundTradeModalProps {
   open: boolean;
@@ -88,15 +89,17 @@ export function FundTradeModal({
       sym: string,
       opts?: { applyPrice?: boolean; forceApplyPrice?: boolean; presetName?: string; presetEr?: number }
     ): Promise<{ quote: MarketQuote | null; source: QuoteSource | null }> => {
-      const clean = sym.trim().toUpperCase();
-      if (!clean) return { quote: null, source: null };
+      const rawClean = sym.trim().toUpperCase();
+      if (!rawClean) return { quote: null, source: null };
+      const clean = resolveAliasTicker(rawClean) || rawClean;
 
       const reqId = ++quoteReqIdRef.current;
       lastLookedUpTickerRef.current = clean;
       setLoadingQuote(true);
 
-      if (opts?.presetName) {
-        setName(opts.presetName);
+      const canonicalPresetName = opts?.presetName || resolveCanonicalStockName(clean);
+      if (opts?.presetName || (canonicalPresetName && canonicalPresetName !== clean)) {
+        setName(canonicalPresetName);
       }
       if (typeof opts?.presetEr === 'number') {
         setExpenseRatio(String(opts.presetEr));
@@ -120,9 +123,13 @@ export function FundTradeModal({
         setQuoteFetchedAt(fetchedAt);
 
         if (q && src !== 'fallback') {
+          const resolvedSym = (q.symbol || clean).trim().toUpperCase();
           onQuoteFetchedRef.current?.(q);
-          setCurrency(inferCurrencyFromTicker(clean, q.currency));
-          setName((prev) => (prev && prev !== clean ? prev : opts?.presetName || q.name || clean));
+          setCurrency(inferCurrencyFromTicker(resolvedSym, q.currency));
+          setName((prev) => {
+            if (prev && prev !== rawClean && prev !== clean && prev !== resolvedSym) return prev;
+            return opts?.presetName || resolveCanonicalStockName(resolvedSym, { candidateName: q.name }) || q.name || resolvedSym;
+          });
         }
 
         const shouldApply =
@@ -235,7 +242,8 @@ export function FundTradeModal({
     e.preventDefault();
     setError(null);
 
-    const cleanTicker = ticker.trim().toUpperCase();
+    const rawTicker = ticker.trim().toUpperCase();
+    const cleanTicker = resolveAliasTicker(rawTicker) || rawTicker;
     if (!cleanTicker || !/^[A-Z0-9.^=-]{1,20}$/.test(cleanTicker)) {
       setError(`Enter a valid ${labelSingular} ticker symbol.`);
       return;
@@ -249,14 +257,19 @@ export function FundTradeModal({
       return;
     }
 
+    let resolvedTicker = cleanTicker;
     let resolvedPrice = numPrice;
     let resolvedCurrency = currency;
-    let resolvedName = name.trim() || cleanTicker;
+    let resolvedName = resolveCanonicalStockName(cleanTicker, {
+      candidateName: name.trim() && name.trim() !== rawTicker ? name.trim() : undefined,
+    });
 
     const isGitHubPages =
       typeof window !== 'undefined' && window.location.hostname.includes('github.io');
     const quoteMatchesTicker =
-      liveQuote && liveQuote.symbol.toUpperCase() === cleanTicker && quoteSource !== 'fallback';
+      liveQuote &&
+      (liveQuote.symbol.toUpperCase() === cleanTicker || liveQuote.symbol.toUpperCase() === rawTicker) &&
+      quoteSource !== 'fallback';
     const quoteIsStale =
       !quoteFetchedAt || Date.now() - quoteFetchedAt > LIVE_QUOTE_MAX_AGE_MS;
     const shouldRefreshBeforeSubmit =
@@ -271,15 +284,19 @@ export function FundTradeModal({
           applyPrice: !priceManuallyEditedRef.current || !(resolvedPrice > 0),
         });
         if (fresh.quote && fresh.source !== 'fallback') {
+          resolvedTicker = (fresh.quote.symbol || cleanTicker).trim().toUpperCase();
           resolvedPrice = Number(fresh.quote.price.toFixed(2));
-          resolvedCurrency = inferCurrencyFromTicker(cleanTicker, fresh.quote.currency);
-          if (!name.trim() || name.trim() === cleanTicker) {
-            resolvedName = fresh.quote.name || cleanTicker;
+          resolvedCurrency = inferCurrencyFromTicker(resolvedTicker, fresh.quote.currency);
+          if (!name.trim() || name.trim() === rawTicker || name.trim() === cleanTicker) {
+            resolvedName = resolveCanonicalStockName(resolvedTicker, { candidateName: fresh.quote.name }) || fresh.quote.name || resolvedTicker;
           }
         }
       } finally {
         setSubmittingLive(false);
       }
+    } else if (quoteMatchesTicker && liveQuote?.symbol) {
+      resolvedTicker = liveQuote.symbol.trim().toUpperCase();
+      resolvedCurrency = inferCurrencyFromTicker(resolvedTicker, liveQuote.currency || currency);
     }
 
     if (!(resolvedPrice > 0)) {
@@ -290,7 +307,7 @@ export function FundTradeModal({
     onSubmit(
       {
         date,
-        ticker: cleanTicker,
+        ticker: resolvedTicker,
         name: resolvedName,
         category,
         type,

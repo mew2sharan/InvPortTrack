@@ -103,12 +103,21 @@ const SYMBOLS = [
   'GETI-B.ST',
   'SECU-B.ST',
   'NOVO-B.CO',
-  // Europe & Crypto
+  // Europe, Gold ETPs, Nordic ETFs & Crypto
+  'GBSE.MI',
+  'GBSE.PA',
+  'XACTHDIV.ST',
   'SAP.DE',
   'MC.PA',
   'BTC-USD',
   'ETH-USD',
 ];
+
+const CANONICAL_ETP_NAMES = {
+  'GBSE.MI': 'WisdomTree Physical Gold - EUR Daily Hedged',
+  'GBSE.PA': 'WisdomTree Physical Gold - EUR Daily Hedged',
+  'XACTHDIV.ST': 'XACT Norden Högutdelande (UCITS ETF)',
+};
 
 const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF', 'INR', 'HKD', 'SGD', 'JPY', 'AUD'];
 
@@ -571,7 +580,7 @@ async function fetchSymbol(symbol) {
     return {
       meta: {
         symbol: meta.symbol || symbol,
-        name: meta.longName || meta.shortName || symbol,
+        name: meta.longName || meta.shortName || CANONICAL_ETP_NAMES[(meta.symbol || symbol).toUpperCase()] || symbol,
         currency: normalizeCurrency(meta.currency),
         exchange: meta.fullExchangeName || meta.exchangeName || '',
         price,

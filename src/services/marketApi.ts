@@ -9,6 +9,7 @@ import {
 } from '../types/portfolio';
 import { inferCurrencyFromTicker, normalizeCurrencyCode } from '../utils/avanzaFees';
 import {
+  CANONICAL_STOCK_NAMES,
   COMPANY_NAME_ALIASES,
   looksLikeTicker,
   resolveAliasTicker,
@@ -51,6 +52,9 @@ const BASELINE_PRICES: Record<string, { name: string; price: number; currency: s
   'NIBE-B.ST': { name: 'NIBE Industrier AB ser. B', price: 48.00, currency: 'SEK', exchange: 'STO' },
   'BOL.ST': { name: 'Boliden AB', price: 330.00, currency: 'SEK', exchange: 'STO' },
   SPOT: { name: 'Spotify Technology S.A.', price: 460.00, currency: 'USD', exchange: 'NYSE' },
+  'GBSE.MI': { name: 'WisdomTree Physical Gold - EUR Daily Hedged', price: 18.60, currency: 'EUR', exchange: 'MIL' },
+  'GBSE.PA': { name: 'WisdomTree Physical Gold - EUR Daily Hedged', price: 18.62, currency: 'EUR', exchange: 'PAR' },
+  'XACTHDIV.ST': { name: 'XACT Norden Högutdelande (UCITS ETF)', price: 184.18, currency: 'SEK', exchange: 'STO' },
 };
 
 interface SnapshotDividendEntry {
@@ -123,6 +127,10 @@ const SYMBOL_ALIASES: Record<string, string> = {
   VOLVOCARS: 'VOLCAR-B.ST',
   VOLVOCAR: 'VOLCAR-B.ST',
   NOVONORDISK: 'NOVO-B.CO',
+  GBSE: 'GBSE.MI',
+  JE00B8DFY052: 'GBSE.MI',
+  XACTHDIV: 'XACTHDIV.ST',
+  SE0009778954: 'XACTHDIV.ST',
 };
 
 function safeSymbolKey(symbol: string): string {
@@ -1136,25 +1144,26 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
     const info = source[aliasMatch] || BASELINE_PRICES[aliasMatch];
     results.push({
       symbol: aliasMatch,
-      name: info?.name || aliasMatch,
+      name: CANONICAL_STOCK_NAMES[aliasMatch] || info?.name || aliasMatch,
       exchange: info?.exchange || '',
-      type: aliasMatch.startsWith('^') ? 'INDEX' : 'EQUITY',
+      type: aliasMatch.startsWith('^') ? 'INDEX' : aliasMatch === 'GBSE.MI' || aliasMatch === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
     });
   }
 
   Object.entries(source).forEach(([symbol, info]) => {
     if (aliasMatch && symbol === aliasMatch) return;
-    const compactName = info.name.toLowerCase().replace(/[\s.,-]+/g, '');
+    const displayName = CANONICAL_STOCK_NAMES[symbol] || info.name;
+    const compactName = displayName.toLowerCase().replace(/[\s.,-]+/g, '');
     if (
       symbol.toLowerCase().includes(q) ||
-      info.name.toLowerCase().includes(q) ||
+      displayName.toLowerCase().includes(q) ||
       (compactQ.length >= 4 && compactName.includes(compactQ))
     ) {
       results.push({
         symbol,
-        name: info.name,
+        name: displayName,
         exchange: info.exchange,
-        type: symbol.startsWith('^') ? 'INDEX' : 'EQUITY',
+        type: symbol.startsWith('^') ? 'INDEX' : symbol.startsWith('GBSE.') || symbol === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
       });
     }
   });
@@ -1163,12 +1172,13 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
   Object.entries(COMPANY_NAME_ALIASES).forEach(([alias, sym]) => {
     if ((alias.includes(q) || q.includes(alias)) && !results.some((r) => r.symbol === sym)) {
       const info = source[sym] || BASELINE_PRICES[sym];
-      if (info) {
+      const canonical = CANONICAL_STOCK_NAMES[sym];
+      if (info || canonical) {
         results.push({
           symbol: sym,
-          name: info.name,
-          exchange: info.exchange,
-          type: 'EQUITY',
+          name: canonical || info?.name || sym,
+          exchange: info?.exchange || '',
+          type: sym.startsWith('GBSE.') || sym === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
         });
       }
     }

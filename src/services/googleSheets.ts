@@ -1440,18 +1440,37 @@ export async function readFundsFromSheet(
     const row = rows[i];
     if (!row || row.every((cell) => !String(cell ?? '').trim())) continue;
 
-    const ticker = String(row[colTicker] ?? '')
-      .trim()
-      .toUpperCase();
+    const rawTicker = normalizeStockName(String(row[colTicker] ?? '')).toUpperCase();
+    const rawName = normalizeStockName(String(row[colName] ?? ''));
     const rawUnits = parseNumericCell(row[colUnits]);
     const units = Math.abs(rawUnits);
     const price = Math.abs(parseNumericCell(row[colPrice]));
 
-    if (!ticker || !/^[A-Z0-9.^=-]{1,20}$/.test(ticker) || units <= 0) {
+    if ((!rawTicker && !rawName) || units <= 0) {
       continue;
     }
 
-    const name = String(row[colName] ?? '').trim() || ticker;
+    let ticker = '';
+    if (rawTicker && looksLikeTicker(rawTicker)) {
+      ticker = rawTicker;
+    } else if (rawTicker) {
+      ticker =
+        resolveTickerFromName(rawTicker) ||
+        (rawName ? resolveTickerFromName(rawName) : null) ||
+        rawTicker;
+    } else if (rawName) {
+      ticker = resolveTickerFromName(rawName) || rawName.toUpperCase();
+    }
+
+    if (!ticker || !/^[A-Z0-9.^=-]{1,20}$/.test(ticker)) {
+      continue;
+    }
+
+    const candidateName =
+      rawName && rawName.toUpperCase() !== ticker && !looksLikeTicker(rawName)
+        ? rawName
+        : undefined;
+    const name = resolveCanonicalStockName(ticker, { candidateName }) || rawName || ticker;
     const type = normalizeTradeType(row[colType], rawUnits);
     const currency = inferCurrencyFromTicker(
       ticker,
@@ -1482,10 +1501,13 @@ export async function readFundsFromSheet(
 }
 
 function buildFundRowValues(record: Omit<FundRecord, 'rowIndex'>): (string | number)[] {
+  const rawSym = record.ticker.trim().toUpperCase();
+  const sym = resolveTickerFromName(rawSym) || rawSym;
+  const canonicalName = resolveCanonicalStockName(sym, { candidateName: record.name });
   return [
     record.date,
-    record.ticker.trim().toUpperCase(),
-    record.name.trim() || record.ticker.trim().toUpperCase(),
+    sym,
+    canonicalName || record.name.trim() || sym,
     record.type,
     record.units,
     record.price,

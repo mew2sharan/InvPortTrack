@@ -70,6 +70,8 @@ export const POPULAR_ETFS: FundPreset[] = [
   { ticker: 'VXUS', name: 'Vanguard Total International ETF', currency: 'USD', expenseRatio: 0.08, category: 'International' },
   { ticker: 'SCHD', name: 'Schwab US Dividend Equity ETF', currency: 'USD', expenseRatio: 0.06, category: 'Dividend' },
   { ticker: 'GLD', name: 'SPDR Gold Shares', currency: 'USD', expenseRatio: 0.40, category: 'Commodities' },
+  { ticker: 'GBSE.MI', name: 'WisdomTree Physical Gold - EUR Daily Hedged', currency: 'EUR', expenseRatio: 0.25, category: 'Commodities' },
+  { ticker: 'XACTHDIV.ST', name: 'XACT Norden Högutdelande (UCITS ETF)', currency: 'SEK', expenseRatio: 0.30, category: 'Nordic Dividend' },
   { ticker: 'BND', name: 'Vanguard Total Bond Market ETF', currency: 'USD', expenseRatio: 0.03, category: 'Bonds' },
 ];
 

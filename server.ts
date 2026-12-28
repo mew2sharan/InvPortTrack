@@ -86,7 +86,7 @@ const quoteCache = new Map<string, QuoteCacheEntry>();
 const chartCache = new Map<string, ChartCacheEntry>();
 const fxCache = new Map<string, FxCacheEntry>();
 
-const SYMBOL_REGEX = /^[A-Za-z0-9.^=-]{1,16}$/;
+const SYMBOL_REGEX = /^[A-Za-z0-9.^=-]{1,20}$/;
 const CURRENCY_REGEX = /^[A-Z]{3}$/;
 
 interface RangeFetchConfig {
@@ -118,11 +118,27 @@ const SERVER_SYMBOL_ALIASES: Record<string, string> = {
   INVESTORAB: 'INVE-B.ST',
   HANDELSBANKEN: 'SHB-A.ST',
   SWEDBANK: 'SWED-A.ST',
+  GBSE: 'GBSE.MI',
+  JE00B8DFY052: 'GBSE.MI',
+  WISDOMTREEPHYSICALGOLD: 'GBSE.MI',
+  WISDOMTREEPHYSICALGOLDEURDAILYHEDGED: 'GBSE.MI',
+  XACTHDIV: 'XACTHDIV.ST',
+  SE0009778954: 'XACTHDIV.ST',
+  XACTNORDENHOGUTDELANDE: 'XACTHDIV.ST',
+  XACTNORDICHIGHDIVIDEND: 'XACTHDIV.ST',
+  XACTNORDICHIGHDIVIDENDLOWVOLATILITY: 'XACTHDIV.ST',
+};
+
+const SERVER_CANONICAL_NAMES: Record<string, string> = {
+  'GBSE.MI': 'WisdomTree Physical Gold - EUR Daily Hedged',
+  'GBSE.PA': 'WisdomTree Physical Gold - EUR Daily Hedged',
+  'XACTHDIV.ST': 'XACT Norden Högutdelande (UCITS ETF)',
 };
 
 function sanitizeSymbol(raw: string): string | null {
   const trimmed = raw.trim().toUpperCase();
-  const mapped = SERVER_SYMBOL_ALIASES[trimmed] || trimmed;
+  const compact = trimmed.replace(/[\s.,-]+/g, '');
+  const mapped = SERVER_SYMBOL_ALIASES[trimmed] || SERVER_SYMBOL_ALIASES[compact] || trimmed;
   if (!SYMBOL_REGEX.test(mapped)) return null;
   return mapped;
 }
@@ -400,10 +416,11 @@ async function fetchYahooQuote(symbol: string, fresh = false): Promise<MarketQuo
       0
     );
 
+    const resolvedSym = String(meta.symbol || symbol).toUpperCase();
     const data: MarketQuoteResponse = {
-      symbol: meta.symbol || symbol,
-      name: meta.longName || meta.shortName || symbol,
-      currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
+      symbol: resolvedSym,
+      name: meta.longName || meta.shortName || SERVER_CANONICAL_NAMES[resolvedSym] || symbol,
+      currency: normalizeCurrency(meta.currency, resolvedSym),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price: Number(rawPrice.toFixed(4)),
       previousClose: Number(rawPrevClose.toFixed(4)),
@@ -436,6 +453,44 @@ async function fetchYahooQuote(symbol: string, fresh = false): Promise<MarketQuo
   } catch {
     return null;
   }
+}
+
+async function resolveYahooSearchSymbol(query: string): Promise<{ symbol: string; name?: string } | null> {
+  const cleaned = query.trim();
+  if (!cleaned || cleaned.length > 60) return null;
+  for (const fuzzy of [false, true]) {
+    try {
+      const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+        cleaned
+      )}&quotesCount=6&newsCount=0&enableFuzzyQuery=${fuzzy}`;
+      const sRes = await fetch(searchUrl, {
+        headers: YAHOO_HEADERS,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!sRes.ok) continue;
+      const sJson = (await sRes.json()) as any;
+      const quotes = Array.isArray(sJson?.quotes) ? sJson.quotes : [];
+      const hit = quotes.find(
+        (item: any) =>
+          item?.symbol &&
+          ['EQUITY', 'ETF', 'INDEX', 'MUTUALFUND', 'CRYPTOCURRENCY'].includes(item.quoteType)
+      );
+      if (hit?.symbol) {
+        const sym = String(hit.symbol).toUpperCase();
+        return {
+          symbol: sym,
+          name:
+            SERVER_CANONICAL_NAMES[sym] ||
+            (typeof hit.longname === 'string' && hit.longname.trim()) ||
+            (typeof hit.shortname === 'string' && hit.shortname.trim()) ||
+            undefined,
+        };
+      }
+    } catch {
+      // try next mode
+    }
+  }
+  return null;
 }
 
 async function fetchYahooChart(symbol: string, range: string): Promise<MarketChartResponse | null> {
@@ -567,10 +622,11 @@ async function fetchYahooChart(symbol: string, range: string): Promise<MarketCha
     const change = price - baseClose;
     const changePercent = baseClose > 0 ? (change / baseClose) * 100 : 0;
 
+    const resolvedChartSym = String(meta.symbol || symbol).toUpperCase();
     const data: MarketChartResponse = {
-      symbol: meta.symbol || symbol,
-      name: meta.longName || meta.shortName || symbol,
-      currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
+      symbol: resolvedChartSym,
+      name: meta.longName || meta.shortName || SERVER_CANONICAL_NAMES[resolvedChartSym] || symbol,
+      currency: normalizeCurrency(meta.currency, resolvedChartSym),
       exchange: meta.fullExchangeName || meta.exchangeName || '',
       price,
       previousClose: Number(baseClose.toFixed(4)),
@@ -1116,28 +1172,51 @@ async function createServer() {
 
   app.get('/api/market/quotes', async (req, res) => {
     const raw = String(req.query.symbols || '');
-    const parts = raw
-      .split(',')
-      .map(sanitizeSymbol)
-      .filter((s): s is string => Boolean(s));
+    const requested = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 40);
 
-    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 40);
-    if (uniqueSymbols.length === 0) {
+    if (requested.length === 0) {
       res.status(400).json({ error: 'Provide at least one valid ticker symbol.' });
       return;
     }
 
     const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
-    const settled = await Promise.all(uniqueSymbols.map((sym) => fetchYahooQuote(sym, fresh)));
+    const settled = await Promise.all(
+      requested.map(async (reqSym) => {
+        const mapped = sanitizeSymbol(reqSym);
+        if (mapped) {
+          const direct = await fetchYahooQuote(mapped, fresh);
+          if (direct) return direct;
+        }
+        // Fallback: resolve ISINs or bare international tickers via Yahoo Finance Search
+        const hit = await resolveYahooSearchSymbol(reqSym);
+        if (hit?.symbol) {
+          const resolvedQuote = await fetchYahooQuote(hit.symbol, fresh);
+          if (resolvedQuote) {
+            if (resolvedQuote.name === resolvedQuote.symbol && hit.name) {
+              resolvedQuote.name = hit.name;
+            }
+            return resolvedQuote;
+          }
+        }
+        return null;
+      })
+    );
     const quotes: Record<string, MarketQuoteResponse> = {};
     const failed: string[] = [];
 
-    uniqueSymbols.forEach((sym, idx) => {
+    requested.forEach((reqSym, idx) => {
       const q = settled[idx];
       if (q) {
-        quotes[sym] = q;
+        quotes[reqSym] = q;
       } else {
-        failed.push(sym);
+        failed.push(reqSym);
       }
     });
 
@@ -1145,7 +1224,12 @@ async function createServer() {
   });
 
   app.get('/api/market/metrics', async (req, res) => {
-    const sym = sanitizeSymbol(String(req.query.symbol || ''));
+    const rawParam = String(req.query.symbol || '').trim();
+    let sym = sanitizeSymbol(rawParam);
+    if (!sym && rawParam) {
+      const hit = await resolveYahooSearchSymbol(rawParam);
+      if (hit?.symbol) sym = hit.symbol;
+    }
     if (!sym) {
       res.status(400).json({ error: 'Provide a valid ticker symbol.' });
       return;
@@ -1185,12 +1269,15 @@ async function createServer() {
 
   app.get('/api/market/watchlist', async (req, res) => {
     const raw = String(req.query.symbols || '');
-    const parts = raw
-      .split(',')
-      .map(sanitizeSymbol)
-      .filter((s): s is string => Boolean(s));
-    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 25);
-    if (uniqueSymbols.length === 0) {
+    const requested = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 25);
+    if (requested.length === 0) {
       res.json({ metrics: {}, failed: [], fetchedAt: Date.now() });
       return;
     }
@@ -1199,15 +1286,31 @@ async function createServer() {
     const fetchedAt = Date.now();
 
     const settled = await Promise.all(
-      uniqueSymbols.map(async (sym) => {
-        const [quote, fund, chart, chart5y] = await Promise.all([
-          fetchYahooQuote(sym, fresh),
-          fetchYahooFundamentals(sym, fresh),
-          fetchYahooChart(sym, '1y'),
-          fetchYahooChart(sym, '5y'),
-        ]);
+      requested.map(async (reqSym) => {
+        let sym = sanitizeSymbol(reqSym);
+        let [quote, fund, chart, chart5y] = sym
+          ? await Promise.all([
+              fetchYahooQuote(sym, fresh),
+              fetchYahooFundamentals(sym, fresh),
+              fetchYahooChart(sym, '1y'),
+              fetchYahooChart(sym, '5y'),
+            ])
+          : [null, { ...EMPTY_FUNDAMENTALS }, null, null];
 
-        if (!quote && !chart) return null;
+        if (!quote && !chart) {
+          const hit = await resolveYahooSearchSymbol(reqSym);
+          if (hit?.symbol && hit.symbol !== sym) {
+            sym = hit.symbol;
+            [quote, fund, chart, chart5y] = await Promise.all([
+              fetchYahooQuote(sym, fresh),
+              fetchYahooFundamentals(sym, fresh),
+              fetchYahooChart(sym, '1y'),
+              fetchYahooChart(sym, '5y'),
+            ]);
+          }
+        }
+
+        if (!sym || (!quote && !chart)) return null;
 
         let trailingPE = fund.trailingPE;
         let forwardPE = fund.forwardPE;
@@ -1366,12 +1469,12 @@ async function createServer() {
 
     const metrics: Record<string, any> = {};
     const failed: string[] = [];
-    uniqueSymbols.forEach((sym, idx) => {
+    requested.forEach((reqSym, idx) => {
       const m = settled[idx];
       if (m) {
-        metrics[sym] = m;
+        metrics[reqSym] = m;
       } else {
-        failed.push(sym);
+        failed.push(reqSym);
       }
     });
 
@@ -1441,12 +1544,15 @@ async function createServer() {
 
   app.get('/api/market/dividends', async (req, res) => {
     const raw = String(req.query.symbols || '');
-    const parts = raw
-      .split(',')
-      .map(sanitizeSymbol)
-      .filter((s): s is string => Boolean(s));
-    const uniqueSymbols = Array.from(new Set(parts)).slice(0, 40);
-    if (uniqueSymbols.length === 0) {
+    const requested = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 40);
+    if (requested.length === 0) {
       res.json({ dividends: {} });
       return;
     }
@@ -1486,7 +1592,7 @@ async function createServer() {
 
         return {
           symbol,
-          currency: normalizeCurrency(meta.currency),
+          currency: normalizeCurrency(meta.currency, symbol),
           annualDps,
           frequency,
           yieldPercent,
@@ -1499,10 +1605,23 @@ async function createServer() {
       }
     };
 
-    const settled = await Promise.all(uniqueSymbols.map((s) => fetchDivForSymbol(s)));
+    const settled = await Promise.all(
+      requested.map(async (reqSym) => {
+        const mapped = sanitizeSymbol(reqSym);
+        if (mapped) {
+          const direct = await fetchDivForSymbol(mapped);
+          if (direct) return direct;
+        }
+        const hit = await resolveYahooSearchSymbol(reqSym);
+        if (hit?.symbol) {
+          return fetchDivForSymbol(hit.symbol);
+        }
+        return null;
+      })
+    );
     const dividends: Record<string, any> = {};
-    uniqueSymbols.forEach((sym, idx) => {
-      if (settled[idx]) dividends[sym] = settled[idx];
+    requested.forEach((reqSym, idx) => {
+      if (settled[idx]) dividends[reqSym] = settled[idx];
     });
     res.json({ dividends, fetchedAt: Date.now() });
   });
@@ -1515,25 +1634,51 @@ async function createServer() {
     }
 
     try {
-      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0&enableFuzzyQuery=false`;
-      const response = await fetch(url, { headers: YAHOO_HEADERS });
-      if (!response.ok) {
-        res.json({ results: [] });
-        return;
+      const compactUpper = q.toUpperCase().replace(/[\s.,-]+/g, '');
+      const aliasTarget = SERVER_SYMBOL_ALIASES[q.toUpperCase()] || SERVER_SYMBOL_ALIASES[compactUpper];
+
+      let rawQuotes: any[] = [];
+      for (const fuzzy of [false, true]) {
+        const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+          q
+        )}&quotesCount=10&newsCount=0&enableFuzzyQuery=${fuzzy}`;
+        const response = await fetch(url, { headers: YAHOO_HEADERS });
+        if (!response.ok) continue;
+        const json = (await response.json()) as any;
+        const candidateQuotes = (Array.isArray(json?.quotes) ? json.quotes : []).filter(
+          (item: any) =>
+            item?.symbol &&
+            ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'MUTUALFUND'].includes(item.quoteType)
+        );
+        if (candidateQuotes.length > 0) {
+          rawQuotes = candidateQuotes;
+          break;
+        }
       }
-      const json = (await response.json()) as any;
-      const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
-      const results = quotes
-        .filter((item: any) => item?.symbol && ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'MUTUALFUND'].includes(item.quoteType))
-        .slice(0, 8)
-        .map((item: any) => ({
-          symbol: String(item.symbol),
-          name: String(item.longname || item.shortname || item.symbol),
+
+      const results = rawQuotes.slice(0, 8).map((item: any) => {
+        const sym = String(item.symbol);
+        const upperSym = sym.toUpperCase();
+        return {
+          symbol: sym,
+          name: String(
+            SERVER_CANONICAL_NAMES[upperSym] || item.longname || item.shortname || sym
+          ),
           exchange: String(item.exchDisp || item.exchange || ''),
           type: String(item.quoteType || 'EQUITY'),
-        }));
+        };
+      });
 
-      res.json({ results });
+      if (aliasTarget && !results.some((r) => r.symbol.toUpperCase() === aliasTarget)) {
+        results.unshift({
+          symbol: aliasTarget,
+          name: SERVER_CANONICAL_NAMES[aliasTarget] || aliasTarget,
+          exchange: aliasTarget.endsWith('.MI') ? 'MIL' : aliasTarget.endsWith('.ST') ? 'STO' : '',
+          type: aliasTarget.startsWith('GBSE.') || aliasTarget === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
+        });
+      }
+
+      res.json({ results: results.slice(0, 8) });
     } catch {
       res.json({ results: [] });
     }
