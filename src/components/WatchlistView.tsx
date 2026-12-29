@@ -32,7 +32,7 @@ import {
   searchMarketTickers,
 } from '../services/marketApi';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
-import { formatCurrency, formatPercent } from '../utils/portfolioMath';
+import { formatCurrency, formatPercent, formatSignedCurrency } from '../utils/portfolioMath';
 import {
   looksLikeTicker,
   registerCanonicalStockName,
@@ -70,6 +70,7 @@ type SortKey =
   | 'name'
   | 'price'
   | 'analystTargetPrice'
+  | 'analystUpside'
   | 'userTargetPrice'
   | 'changePercent'
   | 'sma50'
@@ -86,6 +87,7 @@ type WatchlistColumnId =
   | 'name'
   | 'price'
   | 'analystTargetPrice'
+  | 'analystUpside'
   | 'userTargetPrice'
   | 'sma50'
   | 'sma200'
@@ -101,6 +103,7 @@ const WATCHLIST_COLUMNS: ReadonlyArray<ColumnDef & { id: WatchlistColumnId }> = 
   { id: 'name', label: 'Instrument', align: 'left' },
   { id: 'price', label: 'Live Price', align: 'right' },
   { id: 'analystTargetPrice', label: 'Analyst Target', align: 'right' },
+  { id: 'analystUpside', label: 'Analyst Upside', align: 'right' },
   { id: 'userTargetPrice', label: 'User Target', align: 'right' },
   { id: 'sma50', label: 'SMA50', align: 'right' },
   { id: 'sma200', label: 'SMA200', align: 'right' },
@@ -609,6 +612,11 @@ export function WatchlistView({
         if (!m) return null;
         if (sortKey === 'price') return m.price;
         if (sortKey === 'analystTargetPrice') return m.analystTargetPrice;
+        if (sortKey === 'analystUpside') {
+          return m.analystTargetPrice !== null && m.price > 0
+            ? ((m.analystTargetPrice - m.price) / m.price) * 100
+            : null;
+        }
         if (sortKey === 'changePercent') return m.changePercent;
         if (sortKey === 'sma50') return m.sma50;
         if (sortKey === 'sma200') return m.sma200;
@@ -981,6 +989,12 @@ export function WatchlistView({
                               Analyst Target {renderSortIcon('analystTargetPrice')}
                             </button>
                           );
+                        case 'analystUpside':
+                          return (
+                            <button type="button" onClick={() => handleSort('analystUpside')} className="hover:text-slate-900 dark:hover:text-white">
+                              Analyst Upside {renderSortIcon('analystUpside')}
+                            </button>
+                          );
                         case 'userTargetPrice':
                           return (
                             <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
@@ -1085,6 +1099,14 @@ export function WatchlistView({
                     analystTarget !== null && m && m.price > 0
                       ? ((analystTarget - m.price) / m.price) * 100
                       : null;
+                  const analystDiffAmt =
+                    analystTarget !== null && m && m.price > 0
+                      ? analystTarget - m.price
+                      : null;
+                  const analystUpsideTitle =
+                    analystDiffPct !== null && analystDiffAmt !== null
+                      ? `Upside / Downside vs Live Price: ${formatPercent(analystDiffPct)} (${formatSignedCurrency(analystDiffAmt, currency)})`
+                      : 'Analyst target upside/downside unavailable for this instrument';
                   const analystTitle =
                     analystTarget !== null
                       ? [
@@ -1104,6 +1126,40 @@ export function WatchlistView({
                           .filter(Boolean)
                           .join('\n')
                       : 'Analyst target price unavailable for this instrument';
+
+                  const livePrice = m && m.price > 0 ? m.price : null;
+                  const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
+                  const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
+                  const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
+                  const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
+                  const belowBothSma = belowSma50 && belowSma200;
+
+                  const smaLightGreen =
+                    'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
+                  const smaBrightGreen =
+                    'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
+
+                  const sma50BgClass = belowBothSma
+                    ? smaBrightGreen
+                    : belowSma50
+                      ? smaLightGreen
+                      : 'text-slate-800 dark:text-slate-200';
+                  const sma200BgClass = belowBothSma
+                    ? smaBrightGreen
+                    : belowSma200
+                      ? smaLightGreen
+                      : 'text-slate-800 dark:text-slate-200';
+
+                  const sma50Title = belowBothSma
+                    ? 'Live price is below both SMA50 and SMA200'
+                    : belowSma50
+                      ? 'Live price is below SMA50'
+                      : undefined;
+                  const sma200Title = belowBothSma
+                    ? 'Live price is below both SMA50 and SMA200'
+                    : belowSma200
+                      ? 'Live price is below SMA200'
+                      : undefined;
 
                   const hasUserTarget =
                     typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice);
@@ -1226,22 +1282,33 @@ export function WatchlistView({
                             {isLoadingRow ? (
                               <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                             ) : analystTarget !== null ? (
-                              <>
-                                <div className="text-xs text-slate-800 dark:text-slate-200">
-                                  {formatCurrency(analystTarget, currency)}
-                                </div>
-                                {analystDiffPct !== null && (
-                                  <div
-                                    className={`text-[10px] ${
-                                      analystDiffPct >= 0
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : 'text-rose-600 dark:text-rose-400'
-                                    }`}
-                                  >
-                                    {formatPercent(analystDiffPct)}
-                                  </div>
-                                )}
-                              </>
+                              <span className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(analystTarget, currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'analystUpside':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap`}
+                            title={analystUpsideTitle}
+                          >
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : analystDiffPct !== null ? (
+                              <span
+                                className={`text-xs font-semibold ${
+                                  analystDiffPct >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {formatPercent(analystDiffPct)}
+                              </span>
                             ) : (
                               <span className="text-xs text-slate-400">N/A</span>
                             )}
@@ -1331,12 +1398,18 @@ export function WatchlistView({
                         );
                       case 'sma50':
                         return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                          <td
+                            key={colId}
+                            title={sma50Title}
+                            className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
+                              hasSma50 && !isLoadingRow ? sma50BgClass : ''
+                            }`}
+                          >
                             {isLoadingRow ? (
                               <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
-                              <span className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(m.sma50, currency)}
+                            ) : hasSma50 ? (
+                              <span className="text-xs">
+                                {formatCurrency(m!.sma50!, currency)}
                               </span>
                             ) : (
                               <span className="text-xs text-slate-400">N/A</span>
@@ -1345,12 +1418,18 @@ export function WatchlistView({
                         );
                       case 'sma200':
                         return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                          <td
+                            key={colId}
+                            title={sma200Title}
+                            className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
+                              hasSma200 && !isLoadingRow ? sma200BgClass : ''
+                            }`}
+                          >
                             {isLoadingRow ? (
                               <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
-                              <span className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(m.sma200, currency)}
+                            ) : hasSma200 ? (
+                              <span className="text-xs">
+                                {formatCurrency(m!.sma200!, currency)}
                               </span>
                             ) : (
                               <span className="text-xs text-slate-400">N/A</span>

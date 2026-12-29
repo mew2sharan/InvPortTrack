@@ -46,6 +46,7 @@ type SortKey =
   | 'weight'
   | 'ticker'
   | 'analystTargetPrice'
+  | 'analystUpside'
   | 'userTargetPrice'
   | 'sma50'
   | 'sma200'
@@ -63,6 +64,7 @@ type AllHoldingsColId =
   | 'totalReturnPercent'
   | 'expenseRatio'
   | 'analystTargetPrice'
+  | 'analystUpside'
   | 'userTargetPrice'
   | 'sma50'
   | 'sma200'
@@ -81,6 +83,7 @@ const ALL_HOLDINGS_COLUMNS: ReadonlyArray<ColumnDef & { id: AllHoldingsColId }> 
   { id: 'totalReturnPercent', label: 'Total Return', align: 'right' },
   { id: 'expenseRatio', label: 'ER %', align: 'right' },
   { id: 'analystTargetPrice', label: 'Analyst Target', align: 'right' },
+  { id: 'analystUpside', label: 'Analyst Upside', align: 'right' },
   { id: 'userTargetPrice', label: 'User Target', align: 'right' },
   { id: 'sma50', label: 'SMA50', align: 'right' },
   { id: 'sma200', label: 'SMA200', align: 'right' },
@@ -102,6 +105,7 @@ type StockHoldingsColId =
   | 'marketValue'
   | 'totalReturnPercent'
   | 'analystTargetPrice'
+  | 'analystUpside'
   | 'userTargetPrice'
   | 'sma50'
   | 'sma200'
@@ -118,6 +122,7 @@ const STOCK_HOLDINGS_COLUMNS: ReadonlyArray<ColumnDef & { id: StockHoldingsColId
   { id: 'marketValue', label: 'Market Value', align: 'right' },
   { id: 'totalReturnPercent', label: 'Total Return Heatmap', align: 'right' },
   { id: 'analystTargetPrice', label: 'Analyst Target', align: 'right' },
+  { id: 'analystUpside', label: 'Analyst Upside', align: 'right' },
   { id: 'userTargetPrice', label: 'User Target', align: 'right' },
   { id: 'sma50', label: 'SMA50', align: 'right' },
   { id: 'sma200', label: 'SMA200', align: 'right' },
@@ -538,6 +543,19 @@ export function HoldingsView({
           dir
         );
       }
+      if (sortKey === 'analystUpside') {
+        const ma = metricsMap[a.ticker.toUpperCase()];
+        const mb = metricsMap[b.ticker.toUpperCase()];
+        const ap =
+          ma?.analystTargetPrice != null && a.currentPrice > 0
+            ? ((ma.analystTargetPrice - a.currentPrice) / a.currentPrice) * 100
+            : null;
+        const bp =
+          mb?.analystTargetPrice != null && b.currentPrice > 0
+            ? ((mb.analystTargetPrice - b.currentPrice) / b.currentPrice) * 100
+            : null;
+        return compareNullableMetric(ap, bp, dir);
+      }
       if (
         sortKey === 'analystTargetPrice' ||
         sortKey === 'sma50' ||
@@ -569,6 +587,19 @@ export function HoldingsView({
           userTargets[b.ticker.toUpperCase()],
           dir
         );
+      }
+      if (sortKey === 'analystUpside') {
+        const ma = metricsMap[a.ticker.toUpperCase()];
+        const mb = metricsMap[b.ticker.toUpperCase()];
+        const ap =
+          ma?.analystTargetPrice != null && a.currentPrice > 0
+            ? ((ma.analystTargetPrice - a.currentPrice) / a.currentPrice) * 100
+            : null;
+        const bp =
+          mb?.analystTargetPrice != null && b.currentPrice > 0
+            ? ((mb.analystTargetPrice - b.currentPrice) / b.currentPrice) * 100
+            : null;
+        return compareNullableMetric(ap, bp, dir);
       }
       if (
         sortKey === 'analystTargetPrice' ||
@@ -980,6 +1011,17 @@ export function HoldingsView({
                                   {renderSortIcon('analystTargetPrice')}
                                 </button>
                               );
+                            case 'analystUpside':
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSort('analystUpside')}
+                                  className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                                >
+                                  Analyst Upside
+                                  {renderSortIcon('analystUpside')}
+                                </button>
+                              );
                             case 'userTargetPrice':
                               return (
                                 <button
@@ -1066,6 +1108,14 @@ export function HoldingsView({
                         analystTarget !== null && row.currentPrice > 0
                           ? ((analystTarget - row.currentPrice) / row.currentPrice) * 100
                           : null;
+                      const analystDiffAmt =
+                        analystTarget !== null && row.currentPrice > 0
+                          ? analystTarget - row.currentPrice
+                          : null;
+                      const analystUpsideTitle =
+                        analystDiffPct !== null && analystDiffAmt !== null
+                          ? `Upside / Downside vs Last Price: ${formatPercent(analystDiffPct)} (${formatSignedCurrency(analystDiffAmt, row.currency)})`
+                          : 'Analyst target upside/downside unavailable for this instrument';
                       const analystTitle =
                         analystTarget !== null
                           ? [
@@ -1085,6 +1135,45 @@ export function HoldingsView({
                               .filter(Boolean)
                               .join('\n')
                           : 'Analyst target price unavailable for this instrument';
+
+                      const livePrice =
+                        row.currentPrice > 0
+                          ? row.currentPrice
+                          : m?.price && m.price > 0
+                            ? m.price
+                            : null;
+                      const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
+                      const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
+                      const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
+                      const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
+                      const belowBothSma = belowSma50 && belowSma200;
+
+                      const smaLightGreen =
+                        'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
+                      const smaBrightGreen =
+                        'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
+
+                      const sma50BgClass = belowBothSma
+                        ? smaBrightGreen
+                        : belowSma50
+                          ? smaLightGreen
+                          : 'text-slate-800 dark:text-slate-200';
+                      const sma200BgClass = belowBothSma
+                        ? smaBrightGreen
+                        : belowSma200
+                          ? smaLightGreen
+                          : 'text-slate-800 dark:text-slate-200';
+
+                      const sma50Title = belowBothSma
+                        ? 'Live price is below both SMA50 and SMA200'
+                        : belowSma50
+                          ? 'Live price is below SMA50'
+                          : undefined;
+                      const sma200Title = belowBothSma
+                        ? 'Live price is below both SMA50 and SMA200'
+                        : belowSma200
+                          ? 'Live price is below SMA200'
+                          : undefined;
 
                       const rawUserTarget = userTargets[sym];
                       const hasUserTarget =
@@ -1216,22 +1305,33 @@ export function HoldingsView({
                                 {isLoadingRow ? (
                                   <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                                 ) : analystTarget !== null ? (
-                                  <>
-                                    <div className="text-xs text-slate-800 dark:text-slate-200">
-                                      {formatCurrency(analystTarget, row.currency)}
-                                    </div>
-                                    {analystDiffPct !== null && (
-                                      <div
-                                        className={`text-[10px] ${
-                                          analystDiffPct >= 0
-                                            ? 'text-emerald-600 dark:text-emerald-400'
-                                            : 'text-rose-600 dark:text-rose-400'
-                                        }`}
-                                      >
-                                        {formatPercent(analystDiffPct)}
-                                      </div>
-                                    )}
-                                  </>
+                                  <span className="text-xs text-slate-800 dark:text-slate-200">
+                                    {formatCurrency(analystTarget, row.currency)}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-slate-400">N/A</span>
+                                )}
+                              </td>
+                            );
+                          case 'analystUpside':
+                            return (
+                              <td
+                                key={colId}
+                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                                title={analystUpsideTitle}
+                              >
+                                {isLoadingRow ? (
+                                  <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                                ) : analystDiffPct !== null ? (
+                                  <span
+                                    className={`text-xs font-semibold ${
+                                      analystDiffPct >= 0
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {formatPercent(analystDiffPct)}
+                                  </span>
                                 ) : (
                                   <span className="text-xs text-slate-400">N/A</span>
                                 )}
@@ -1333,13 +1433,16 @@ export function HoldingsView({
                             return (
                               <td
                                 key={colId}
-                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                                title={sma50Title}
+                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                  hasSma50 && !isLoadingRow ? sma50BgClass : ''
+                                }`}
                               >
                                 {isLoadingRow ? (
                                   <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                                ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
-                                  <span className="text-xs text-slate-800 dark:text-slate-200">
-                                    {formatCurrency(m.sma50, row.currency)}
+                                ) : hasSma50 ? (
+                                  <span className="text-xs">
+                                    {formatCurrency(m!.sma50!, row.currency)}
                                   </span>
                                 ) : (
                                   <span className="text-xs text-slate-400">N/A</span>
@@ -1350,13 +1453,16 @@ export function HoldingsView({
                             return (
                               <td
                                 key={colId}
-                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                                title={sma200Title}
+                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                  hasSma200 && !isLoadingRow ? sma200BgClass : ''
+                                }`}
                               >
                                 {isLoadingRow ? (
                                   <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                                ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
-                                  <span className="text-xs text-slate-800 dark:text-slate-200">
-                                    {formatCurrency(m.sma200, row.currency)}
+                                ) : hasSma200 ? (
+                                  <span className="text-xs">
+                                    {formatCurrency(m!.sma200!, row.currency)}
                                   </span>
                                 ) : (
                                   <span className="text-xs text-slate-400">N/A</span>
@@ -1629,6 +1735,17 @@ export function HoldingsView({
                                 {renderSortIcon('analystTargetPrice')}
                               </button>
                             );
+                          case 'analystUpside':
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => toggleSort('analystUpside')}
+                                className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                              >
+                                Analyst Upside
+                                {renderSortIcon('analystUpside')}
+                              </button>
+                            );
                           case 'userTargetPrice':
                             return (
                               <button
@@ -1715,6 +1832,14 @@ export function HoldingsView({
                       analystTarget !== null && h.currentPrice > 0
                         ? ((analystTarget - h.currentPrice) / h.currentPrice) * 100
                         : null;
+                    const analystDiffAmt =
+                      analystTarget !== null && h.currentPrice > 0
+                        ? analystTarget - h.currentPrice
+                        : null;
+                    const analystUpsideTitle =
+                      analystDiffPct !== null && analystDiffAmt !== null
+                        ? `Upside / Downside vs Last Price: ${formatPercent(analystDiffPct)} (${formatSignedCurrency(analystDiffAmt, h.currency)})`
+                        : 'Analyst target upside/downside unavailable for this instrument';
                     const analystTitle =
                       analystTarget !== null
                         ? [
@@ -1734,6 +1859,45 @@ export function HoldingsView({
                             .filter(Boolean)
                             .join('\n')
                         : 'Analyst target price unavailable for this instrument';
+
+                    const livePrice =
+                      h.currentPrice > 0
+                        ? h.currentPrice
+                        : m?.price && m.price > 0
+                          ? m.price
+                          : null;
+                    const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
+                    const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
+                    const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
+                    const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
+                    const belowBothSma = belowSma50 && belowSma200;
+
+                    const smaLightGreen =
+                      'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
+                    const smaBrightGreen =
+                      'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
+
+                    const sma50BgClass = belowBothSma
+                      ? smaBrightGreen
+                      : belowSma50
+                        ? smaLightGreen
+                        : 'text-slate-800 dark:text-slate-200';
+                    const sma200BgClass = belowBothSma
+                      ? smaBrightGreen
+                      : belowSma200
+                        ? smaLightGreen
+                        : 'text-slate-800 dark:text-slate-200';
+
+                    const sma50Title = belowBothSma
+                      ? 'Live price is below both SMA50 and SMA200'
+                      : belowSma50
+                        ? 'Live price is below SMA50'
+                        : undefined;
+                    const sma200Title = belowBothSma
+                      ? 'Live price is below both SMA50 and SMA200'
+                      : belowSma200
+                        ? 'Live price is below SMA200'
+                        : undefined;
 
                     const rawUserTarget = userTargets[sym];
                     const hasUserTarget =
@@ -1849,22 +2013,33 @@ export function HoldingsView({
                               {isLoadingRow ? (
                                 <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                               ) : analystTarget !== null ? (
-                                <>
-                                  <div className="text-xs text-slate-800 dark:text-slate-200">
-                                    {formatCurrency(analystTarget, h.currency)}
-                                  </div>
-                                  {analystDiffPct !== null && (
-                                    <div
-                                      className={`text-[10px] ${
-                                        analystDiffPct >= 0
-                                          ? 'text-emerald-600 dark:text-emerald-400'
-                                          : 'text-rose-600 dark:text-rose-400'
-                                      }`}
-                                    >
-                                      {formatPercent(analystDiffPct)}
-                                    </div>
-                                  )}
-                                </>
+                                <span className="text-xs text-slate-800 dark:text-slate-200">
+                                  {formatCurrency(analystTarget, h.currency)}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-slate-400">N/A</span>
+                              )}
+                            </td>
+                          );
+                        case 'analystUpside':
+                          return (
+                            <td
+                              key={colId}
+                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                              title={analystUpsideTitle}
+                            >
+                              {isLoadingRow ? (
+                                <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                              ) : analystDiffPct !== null ? (
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    analystDiffPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {formatPercent(analystDiffPct)}
+                                </span>
                               ) : (
                                 <span className="text-xs text-slate-400">N/A</span>
                               )}
@@ -1962,13 +2137,16 @@ export function HoldingsView({
                           return (
                             <td
                               key={colId}
-                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                              title={sma50Title}
+                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                hasSma50 && !isLoadingRow ? sma50BgClass : ''
+                              }`}
                             >
                               {isLoadingRow ? (
                                 <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                              ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
-                                <span className="text-xs text-slate-800 dark:text-slate-200">
-                                  {formatCurrency(m.sma50, h.currency)}
+                              ) : hasSma50 ? (
+                                <span className="text-xs">
+                                  {formatCurrency(m!.sma50!, h.currency)}
                                 </span>
                               ) : (
                                 <span className="text-xs text-slate-400">N/A</span>
@@ -1979,13 +2157,16 @@ export function HoldingsView({
                           return (
                             <td
                               key={colId}
-                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                              title={sma200Title}
+                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                hasSma200 && !isLoadingRow ? sma200BgClass : ''
+                              }`}
                             >
                               {isLoadingRow ? (
                                 <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                              ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
-                                <span className="text-xs text-slate-800 dark:text-slate-200">
-                                  {formatCurrency(m.sma200, h.currency)}
+                              ) : hasSma200 ? (
+                                <span className="text-xs">
+                                  {formatCurrency(m!.sma200!, h.currency)}
                                 </span>
                               ) : (
                                 <span className="text-xs text-slate-400">N/A</span>

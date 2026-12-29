@@ -23,11 +23,18 @@ function reconcileOrder(saved: unknown, defaults: readonly string[]): string[] {
   for (const id of defaults) {
     if (!seen.has(id)) {
       seen.add(id);
-      const actionsIdx = result.indexOf('actions');
-      if (actionsIdx !== -1 && id !== 'actions') {
-        result.splice(actionsIdx, 0, id);
+      const defaultIdx = defaults.indexOf(id);
+      const prevDefaultId = defaultIdx > 0 ? defaults[defaultIdx - 1] : null;
+      const prevPos = prevDefaultId ? result.indexOf(prevDefaultId) : -1;
+      if (prevPos !== -1) {
+        result.splice(prevPos + 1, 0, id);
       } else {
-        result.push(id);
+        const actionsIdx = result.indexOf('actions');
+        if (actionsIdx !== -1 && id !== 'actions') {
+          result.splice(actionsIdx, 0, id);
+        } else {
+          result.push(id);
+        }
       }
     }
   }
