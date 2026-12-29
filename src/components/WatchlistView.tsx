@@ -134,15 +134,6 @@ function formatCompactMoney(value: number | null, currency?: string | null): str
   return `${sign}${formatted}`;
 }
 
-function formatPriceDelta(price: number, ma: number | null): { text: string; above: boolean } | null {
-  if (ma === null || !(ma > 0) || !(price > 0)) return null;
-  const pct = ((price - ma) / ma) * 100;
-  return {
-    text: `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`,
-    above: pct >= 0,
-  };
-}
-
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], {
     hour: '2-digit',
@@ -964,8 +955,6 @@ export function WatchlistView({
                   const currency = inferCurrencyFromTicker(sym, verifiedMetricCur || item.currency);
                   const finCurrency = m?.financialCurrency || currency;
                   const isExpanded = expandedTicker === sym;
-                  const sma50Delta = m ? formatPriceDelta(m.price, m.sma50) : null;
-                  const sma200Delta = m ? formatPriceDelta(m.price, m.sma200) : null;
                   const isLoadingRow = loadingMetrics && !m;
 
                   const peTitle =
@@ -1237,22 +1226,9 @@ export function WatchlistView({
                           {isLoadingRow ? (
                             <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                           ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
-                            <>
-                              <div className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(m.sma50, currency)}
-                              </div>
-                              {sma50Delta && (
-                                <div
-                                  className={`text-[10px] ${
-                                    sma50Delta.above
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {sma50Delta.text}
-                                </div>
-                              )}
-                            </>
+                            <span className="text-xs text-slate-800 dark:text-slate-200">
+                              {formatCurrency(m.sma50, currency)}
+                            </span>
                           ) : (
                             <span className="text-xs text-slate-400">N/A</span>
                           )}
@@ -1262,22 +1238,9 @@ export function WatchlistView({
                           {isLoadingRow ? (
                             <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                           ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
-                            <>
-                              <div className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(m.sma200, currency)}
-                              </div>
-                              {sma200Delta && (
-                                <div
-                                  className={`text-[10px] ${
-                                    sma200Delta.above
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {sma200Delta.text}
-                                </div>
-                              )}
-                            </>
+                            <span className="text-xs text-slate-800 dark:text-slate-200">
+                              {formatCurrency(m.sma200, currency)}
+                            </span>
                           ) : (
                             <span className="text-xs text-slate-400">N/A</span>
                           )}

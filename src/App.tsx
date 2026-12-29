@@ -68,6 +68,7 @@ import {
   readTradesFromSheet,
   readWatchlistFromSheet,
   updateFundInSheet,
+  updateHoldingUserTargetInSheet,
   updateTradeInSheet,
   updateWatchlistItemInSheet,
   writeHoldingsToSheet,
@@ -119,6 +120,7 @@ const STORAGE_SHEET_KEY = 'meridian_last_sheet';
 const STORAGE_ALERT_RULES_KEY = 'meridian_alert_rules';
 const STORAGE_ALERT_PREFS_KEY = 'meridian_alert_prefs';
 const STORAGE_WATCHLIST_KEY = 'meridian_watchlist_v1';
+const STORAGE_HOLDING_TARGETS_KEY = 'meridian_holding_user_targets_v1';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -267,6 +269,13 @@ export default function App() {
     } catch {}
     return [];
   });
+  const [localHoldingTargets, setLocalHoldingTargets] = useState<Record<string, number | null>>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_HOLDING_TARGETS_KEY);
+      if (raw) return JSON.parse(raw) as Record<string, number | null>;
+    } catch {}
+    return {};
+  });
   const [alertEvents, setAlertEvents] = useState<AlertEvent[]>([]);
   const [alertPrefillTicker, setAlertPrefillTicker] = useState<string>('');
 
@@ -301,6 +310,35 @@ export default function App() {
       localStorage.setItem(STORAGE_WATCHLIST_KEY, JSON.stringify(watchlistItems));
     } catch {}
   }, [watchlistItems]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_HOLDING_TARGETS_KEY, JSON.stringify(localHoldingTargets));
+    } catch {}
+  }, [localHoldingTargets]);
+
+  const holdingUserTargets = useMemo(() => {
+    const map: Record<string, number | null> = {};
+    const activeWatchlist = connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems;
+    for (const item of activeWatchlist) {
+      if (typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice)) {
+        map[item.ticker.toUpperCase()] = item.userTargetPrice;
+      }
+    }
+    for (const [k, v] of Object.entries(localHoldingTargets)) {
+      if (v === null) {
+        map[k.toUpperCase()] = null;
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        map[k.toUpperCase()] = v;
+      }
+    }
+    for (const row of sheetHoldings) {
+      if (typeof row.userTargetPrice === 'number' && Number.isFinite(row.userTargetPrice)) {
+        map[row.ticker.toUpperCase()] = row.userTargetPrice;
+      }
+    }
+    return map;
+  }, [connectedSheet, watchlistTab, sheetWatchlist, watchlistItems, localHoldingTargets, sheetHoldings]);
 
   // Firebase Auth initialization
   useEffect(() => {
@@ -618,6 +656,7 @@ export default function App() {
             quotes,
             avanzaClass,
             fxRatesToSek,
+            userTargets: holdingUserTargets,
           });
           if (initialRows.length > 0) {
             await writeHoldingsToSheet(
@@ -1263,6 +1302,7 @@ export default function App() {
         quotes,
         avanzaClass,
         fxRatesToSek,
+        userTargets: holdingUserTargets,
       });
 
       await writeHoldingsToSheet(token, sheet.spreadsheetId, ensured.tab.title, nextRows);
@@ -1270,7 +1310,7 @@ export default function App() {
       setHoldingsTab(ensured.tab);
       return updatedSheet;
     },
-    [quotes, avanzaClass, fxRatesToSek]
+    [quotes, avanzaClass, fxRatesToSek, holdingUserTargets]
   );
 
   const handleSyncHoldingsToSheet = useCallback(async () => {
@@ -1298,6 +1338,7 @@ export default function App() {
               quotes,
               avanzaClass,
               fxRatesToSek,
+              userTargets: holdingUserTargets,
             })
           : buildUpdatedSheetHoldings({
               mode: 'edit',
@@ -1307,6 +1348,7 @@ export default function App() {
               quotes,
               avanzaClass,
               fxRatesToSek,
+              userTargets: holdingUserTargets,
             });
 
       await writeHoldingsToSheet(
@@ -1340,10 +1382,156 @@ export default function App() {
     quotes,
     avanzaClass,
     fxRatesToSek,
+    holdingUserTargets,
     loadTrades,
     pushToast,
     handleAuthExpired,
   ]);
+
+  const handleUpdateHoldingUserTarget = useCallback(
+    async (ticker: string, target: number | null) => {
+      const sym = ticker.trim().toUpperCase();
+      const normalized =
+        typeof target === 'number' && Number.isFinite(target) && target >= 0
+          ? Number(target.toFixed(2))
+          : null;
+
+      setLocalHoldingTargets((prev) => ({ ...prev, [sym]: normalized }));
+      setSheetHoldings((prev) =>
+        prev.map((row) =>
+          row.ticker.toUpperCase() === sym ? { ...row, userTargetPrice: normalized } : row
+        )
+      );
+
+      // Keep local watchlist item in sync if present
+      setWatchlistItems((prev) =>
+        prev.map((w) =>
+          w.ticker.toUpperCase() === sym ? { ...w, userTargetPrice: normalized } : w
+        )
+      );
+
+      if (accessToken && connectedSheet) {
+        try {
+          const ensured = await ensureHoldingsTab(
+            accessToken,
+            connectedSheet.spreadsheetId,
+            connectedSheet.tabs
+          );
+          const freshRes = await readHoldingsFromSheet(
+            accessToken,
+            connectedSheet.spreadsheetId,
+            ensured.tabs
+          );
+          const matchingRows = freshRes.records.filter((r) => r.ticker.toUpperCase() === sym);
+          if (matchingRows.length > 0) {
+            await Promise.all(
+              matchingRows.map((row) =>
+                updateHoldingUserTargetInSheet(
+                  accessToken,
+                  connectedSheet.spreadsheetId,
+                  ensured.tab.title,
+                  row.rowIndex,
+                  normalized
+                )
+              )
+            );
+            setSheetHoldings(
+              freshRes.records.map((r) =>
+                r.ticker.toUpperCase() === sym ? { ...r, userTargetPrice: normalized } : r
+              )
+            );
+          } else {
+            const nextRows = buildUpdatedSheetHoldings({
+              mode: freshRes.records.length === 0 ? 'init' : 'edit',
+              prevTrades: trades,
+              nextTrades: trades,
+              prevSheetHoldings: freshRes.records,
+              quotes,
+              avanzaClass,
+              fxRatesToSek,
+              userTargets: { ...holdingUserTargets, [sym]: normalized },
+            });
+            if (nextRows.some((r) => r.ticker.toUpperCase() === sym)) {
+              await writeHoldingsToSheet(
+                accessToken,
+                connectedSheet.spreadsheetId,
+                ensured.tab.title,
+                nextRows
+              );
+              const reread = await readHoldingsFromSheet(
+                accessToken,
+                connectedSheet.spreadsheetId,
+                ensured.tabs
+              );
+              setSheetHoldings(reread.records);
+            }
+          }
+
+          setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
+          setHoldingsTab(ensured.tab);
+
+          // Also keep Watchlist sheet row in sync if same ticker is in Watchlist
+          const watchMatch = sheetWatchlist.find(
+            (w) => w.ticker.toUpperCase() === sym && w.rowIndex
+          );
+          if (watchMatch && watchlistTab) {
+            const updatedWatchItem: WatchlistItem = {
+              ...watchMatch,
+              userTargetPrice: normalized,
+            };
+            await updateWatchlistItemInSheet(
+              accessToken,
+              connectedSheet.spreadsheetId,
+              watchlistTab.title,
+              updatedWatchItem
+            );
+            setSheetWatchlist((prev) =>
+              prev.map((w) => (w.id === watchMatch.id ? updatedWatchItem : w))
+            );
+          }
+
+          pushToast(
+            'Target Price Saved',
+            normalized !== null
+              ? `Saved target price for ${sym} in "${ensured.tab.title}".`
+              : `Cleared target price for ${sym} in "${ensured.tab.title}".`,
+            'info'
+          );
+        } catch (err: any) {
+          if (err?.name === 'AuthExpiredError') {
+            handleAuthExpired();
+            return;
+          }
+          const msg = err?.message || 'Failed to save target price in Google Sheet.';
+          setSheetError(msg);
+          pushToast('Save Failed', msg, 'loss');
+          throw err;
+        }
+        return;
+      }
+
+      pushToast(
+        'Target Price Saved',
+        normalized !== null
+          ? `Saved target price for ${sym} locally.`
+          : `Cleared target price for ${sym}.`,
+        'info'
+      );
+    },
+    [
+      accessToken,
+      connectedSheet,
+      trades,
+      quotes,
+      avanzaClass,
+      fxRatesToSek,
+      holdingUserTargets,
+      sheetWatchlist,
+      watchlistTab,
+      pushToast,
+      handleAuthExpired,
+    ]
+  );
 
   const handleSubmitTradeForm = (
     tradeInput: Omit<Trade, 'rowIndex'>,
@@ -2166,6 +2354,8 @@ export default function App() {
               onOpenNewFundTrade={handleOpenNewFundTrade}
               onEditFundRecord={handleOpenEditFundRecord}
               onDeleteFundRecord={handleRequestDeleteFundRecord}
+              userTargets={holdingUserTargets}
+              onUpdateUserTarget={handleUpdateHoldingUserTarget}
             />
           )}
 
@@ -2469,6 +2659,32 @@ export default function App() {
                     setSheetWatchlist((prev) =>
                       prev.map((w) => (w.id === id ? updatedItem : w))
                     );
+                    if (normalizedPatch.userTargetPrice !== undefined) {
+                      const sym = updatedItem.ticker.toUpperCase();
+                      setLocalHoldingTargets((prev) => ({
+                        ...prev,
+                        [sym]: normalizedPatch.userTargetPrice ?? null,
+                      }));
+                      const holdingMatch = sheetHoldings.find(
+                        (h) => h.ticker.toUpperCase() === sym
+                      );
+                      if (holdingMatch && holdingsTab) {
+                        void updateHoldingUserTargetInSheet(
+                          accessToken,
+                          connectedSheet.spreadsheetId,
+                          holdingsTab.title,
+                          holdingMatch.rowIndex,
+                          normalizedPatch.userTargetPrice ?? null
+                        ).catch(() => {});
+                        setSheetHoldings((prev) =>
+                          prev.map((h) =>
+                            h.ticker.toUpperCase() === sym
+                              ? { ...h, userTargetPrice: normalizedPatch.userTargetPrice ?? null }
+                              : h
+                          )
+                        );
+                      }
+                    }
                     setConnectedSheet((prev) => (prev ? { ...prev, tabs: ensured.tabs } : prev));
                     setWatchlistTab(ensured.tab);
                     pushToast(
@@ -2493,6 +2709,12 @@ export default function App() {
                 setWatchlistItems((prev) =>
                   prev.map((w) => (w.id === id ? { ...w, ...normalizedPatch } : w))
                 );
+                if (target && normalizedPatch.userTargetPrice !== undefined) {
+                  setLocalHoldingTargets((prev) => ({
+                    ...prev,
+                    [target.ticker.toUpperCase()]: normalizedPatch.userTargetPrice ?? null,
+                  }));
+                }
                 if (target) {
                   pushToast(
                     toastTitle,

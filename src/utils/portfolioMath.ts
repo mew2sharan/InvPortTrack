@@ -555,6 +555,7 @@ export function buildUpdatedSheetHoldings(params: {
   quotes: Record<string, MarketQuote>;
   avanzaClass?: AvanzaCourtageClass;
   fxRatesToSek?: Record<string, number>;
+  userTargets?: Record<string, number | null>;
 }): Array<Omit<SheetHoldingRecord, 'rowIndex'>> {
   const {
     mode,
@@ -566,6 +567,7 @@ export function buildUpdatedSheetHoldings(params: {
     quotes,
     avanzaClass = 'MINI',
     fxRatesToSek = { SEK: 1 },
+    userTargets = {},
   } = params;
 
   const prevComputed = computePortfolio(prevTrades, quotes, avanzaClass, fxRatesToSek).holdings;
@@ -585,6 +587,7 @@ export function buildUpdatedSheetHoldings(params: {
           costBasis: h.costBasis,
           lastPrice: h.currentPrice,
           source: 'Trades Ledger',
+          userTargetPrice: userTargets[h.ticker.toUpperCase()] ?? null,
         },
         quotes
       )
@@ -601,6 +604,9 @@ export function buildUpdatedSheetHoldings(params: {
       existing.shares += row.shares;
       existing.costBasis += row.costBasis;
       existing.avgCost = existing.shares > 0 ? existing.costBasis / existing.shares : 0;
+      if (existing.userTargetPrice == null && row.userTargetPrice != null) {
+        existing.userTargetPrice = row.userTargetPrice;
+      }
     } else {
       sheetMap.set(sym, {
         stockName: row.stockName,
@@ -611,6 +617,8 @@ export function buildUpdatedSheetHoldings(params: {
         costBasis: row.costBasis,
         lastPrice: row.lastPrice,
         source: row.source,
+        userTargetPrice:
+          row.userTargetPrice !== undefined ? row.userTargetPrice : (userTargets[sym] ?? null),
       });
     }
   }
@@ -655,6 +663,7 @@ export function buildUpdatedSheetHoldings(params: {
           currency,
           costBasis: addedCost,
           source: 'Trades Ledger',
+          userTargetPrice: userTargets[sym] ?? null,
         });
       }
     } else if (current) {
@@ -713,6 +722,10 @@ export function buildUpdatedSheetHoldings(params: {
           costBasis: nextComp.costBasis,
           lastPrice: nextComp.currentPrice,
           source: 'Trades Ledger',
+          userTargetPrice:
+            prevSheetRow?.userTargetPrice !== undefined
+              ? prevSheetRow.userTargetPrice
+              : (userTargets[sym] ?? null),
         });
       } else {
         sheetMap.delete(sym);

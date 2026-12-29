@@ -94,6 +94,7 @@ export const HOLDINGS_HEADERS = [
   'Total Return',
   'Return %',
   'Source',
+  'User Target',
 ];
 
 export const DEFAULT_COLUMN_MAP: ColumnMapping = {
@@ -2010,6 +2011,22 @@ export async function ensureHoldingsTab(
             changed = true;
           }
         });
+        const hasUserTargetCol = nextHeaders.some((cell) => {
+          const lower = String(cell ?? '').trim().toLowerCase();
+          return (
+            lower === 'user target' ||
+            lower === 'user target price' ||
+            lower === 'usertargetprice' ||
+            lower === 'target price'
+          );
+        });
+        if (!hasUserTargetCol) {
+          while (nextHeaders.length < HOLDINGS_HEADERS.length - 1) {
+            nextHeaders.push(HOLDINGS_HEADERS[nextHeaders.length]);
+          }
+          nextHeaders.push('User Target');
+          changed = true;
+        }
         if (changed) {
           const endCol = colIndexToLetter(nextHeaders.length - 1);
           const putRange = `${escapeTabName(existing.title)}!A1:${endCol}1`;
@@ -2113,7 +2130,7 @@ export async function readHoldingsFromSheet(
     return { records: [], tab: null };
   }
 
-  const range = `${escapeTabName(tab.title)}!A1:K2000`;
+  const range = `${escapeTabName(tab.title)}!A1:M2000`;
   const data = await googleFetch<{ values?: string[][] }>(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
     accessToken
@@ -2156,6 +2173,13 @@ export async function readHoldingsFromSheet(
   const colTotalRet = hasHeader ? findCol(['total return', 'return', 'pnl'], 8, ['%']) : 8;
   const colRetPct = hasHeader ? findCol(['return %', 'return%', '%'], 9) : 9;
   const colSource = hasHeader ? findCol(['source', 'origin', 'note'], 10) : 10;
+  const colUserTarget = hasHeader
+    ? findCol(
+        ['user target', 'user target price', 'usertargetprice', 'target price', 'my target'],
+        -1,
+        ['analyst']
+      )
+    : 11;
 
   const records: SheetHoldingRecord[] = [];
   for (let i = startIdx; i < rows.length; i++) {
@@ -2205,6 +2229,12 @@ export async function readHoldingsFromSheet(
     const retPctRaw = String(row[colRetPct] ?? '').trim();
     const returnPercent = retPctRaw ? parseNumericCell(retPctRaw) : undefined;
     const source = String(row[colSource] ?? '').trim() || undefined;
+    const rawUserTarget = colUserTarget >= 0 ? String(row[colUserTarget] ?? '').trim() : '';
+    const parsedUserTarget = rawUserTarget ? parseNumericCell(rawUserTarget) : NaN;
+    const userTargetPrice =
+      rawUserTarget && Number.isFinite(parsedUserTarget) && parsedUserTarget >= 0
+        ? Number(parsedUserTarget.toFixed(2))
+        : null;
 
     records.push({
       rowIndex: i + 1,
@@ -2219,6 +2249,7 @@ export async function readHoldingsFromSheet(
       totalReturn,
       returnPercent,
       source,
+      userTargetPrice,
     });
   }
 
@@ -2245,6 +2276,11 @@ function buildHoldingRowValues(h: Omit<SheetHoldingRecord, 'rowIndex'>): (string
       ? Number(h.returnPercent.toFixed(2))
       : '';
 
+  const userTargetPrice =
+    typeof h.userTargetPrice === 'number' && Number.isFinite(h.userTargetPrice) && h.userTargetPrice >= 0
+      ? Number(h.userTargetPrice.toFixed(2))
+      : '';
+
   return [
     stockName,
     ticker,
@@ -2257,6 +2293,7 @@ function buildHoldingRowValues(h: Omit<SheetHoldingRecord, 'rowIndex'>): (string
     totalReturn,
     returnPercent,
     h.source || 'Trades Ledger',
+    userTargetPrice,
   ];
 }
 
@@ -2296,4 +2333,49 @@ export async function writeHoldingsToSheet(
   );
 }
 
+export async function updateHoldingUserTargetInSheet(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rowIndex: number,
+  userTargetPrice: number | null
+): Promise<void> {
+  const headerRange = `${escapeTabName(tabName)}!A1:M1`;
+  const headerRes = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(headerRange)}`,
+    accessToken
+  );
+  const headerRow = (headerRes.values?.[0] || []).map((h) => String(h || '').trim().toLowerCase());
+  let colIdx = headerRow.findIndex(
+    (h) =>
+      !h.includes('analyst') &&
+      (h === 'user target' ||
+        h === 'user target price' ||
+        h === 'usertargetprice' ||
+        h === 'target price' ||
+        h === 'my target')
+  );
+  if (colIdx === -1) {
+    colIdx = HOLDINGS_HEADERS.length - 1;
+  }
 
+  const colLetter = colIndexToLetter(colIdx);
+  const cellRange = `${escapeTabName(tabName)}!${colLetter}${rowIndex}`;
+  const formattedVal =
+    typeof userTargetPrice === 'number' && Number.isFinite(userTargetPrice) && userTargetPrice >= 0
+      ? Number(userTargetPrice.toFixed(2))
+      : '';
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(cellRange)}?valueInputOption=USER_ENTERED`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        range: cellRange,
+        majorDimension: 'ROWS',
+        values: [[formattedVal]],
+      }),
+    }
+  );
+}

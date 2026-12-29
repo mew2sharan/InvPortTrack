@@ -1,14 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   BellPlus,
   Briefcase,
+  Check,
   Landmark,
   Layers,
   LineChart,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-react';
 import {
   AssetCategory,
@@ -19,7 +24,9 @@ import {
   Holding,
   MarketQuote,
   PortfolioSummary,
+  WatchlistMetrics,
 } from '../types/portfolio';
+import { fetchWatchlistMetrics } from '../services/marketApi';
 import { convertAmount } from '../utils/fundMath';
 import {
   formatCurrency,
@@ -30,7 +37,17 @@ import {
 import { FundPortfolioView } from './FundPortfolioView';
 
 type HoldingsTab = 'all' | 'stocks' | 'mutual_funds' | 'etfs';
-type SortKey = 'marketValue' | 'dayChangePercent' | 'totalReturnPercent' | 'weight' | 'ticker';
+type SortKey =
+  | 'marketValue'
+  | 'dayChangePercent'
+  | 'totalReturnPercent'
+  | 'weight'
+  | 'ticker'
+  | 'analystTargetPrice'
+  | 'userTargetPrice'
+  | 'sma50'
+  | 'sma200'
+  | 'rsi14';
 type HoldingKind = 'STOCK' | 'MUTUAL_FUND' | 'ETF';
 
 interface UnifiedRow {
@@ -81,6 +98,8 @@ interface HoldingsViewProps {
   holdingsTabName?: string | null;
   syncingHoldingsTab?: boolean;
   onSyncHoldingsTab?: () => void;
+  userTargets?: Record<string, number | null>;
+  onUpdateUserTarget?: (ticker: string, target: number | null) => Promise<void> | void;
 }
 
 const KIND_LABELS: Record<HoldingKind, string> = {
@@ -136,11 +155,22 @@ export function HoldingsView({
   holdingsTabName = null,
   syncingHoldingsTab = false,
   onSyncHoldingsTab,
+  userTargets = {},
+  onUpdateUserTarget,
 }: HoldingsViewProps) {
   const [activeTab, setActiveTab] = useState<HoldingsTab>('all');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('weight');
   const [sortAsc, setSortAsc] = useState(false);
+
+  const [metricsMap, setMetricsMap] = useState<Record<string, WatchlistMetrics>>({});
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const [editingTargetKey, setEditingTargetKey] = useState<string | null>(null);
+  const [targetDraft, setTargetDraft] = useState('');
+  const [savingTargetKey, setSavingTargetKey] = useState<string | null>(null);
+
+  const metricsReqIdRef = useRef(0);
+  const prevSymbolsRef = useRef<Set<string>>(new Set());
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -148,6 +178,51 @@ export function HoldingsView({
     } else {
       setSortKey(key);
       setSortAsc(key === 'ticker');
+    }
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 opacity-40" />;
+    return sortDirIcon(sortAsc);
+  };
+
+  const sortDirIcon = (asc: boolean) =>
+    asc ? (
+      <ArrowUp className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+    );
+
+  const parseNumericTarget = (raw: string): number | null => {
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return null;
+    const val = Number.parseFloat(trimmed);
+    return Number.isFinite(val) && val >= 0 ? Number(val.toFixed(2)) : null;
+  };
+
+  const startEditTarget = (cellKey: string, currentVal: number | null) => {
+    setEditingTargetKey(cellKey);
+    setTargetDraft(
+      typeof currentVal === 'number' && Number.isFinite(currentVal) ? String(currentVal) : ''
+    );
+  };
+
+  const cancelEditTarget = () => {
+    setEditingTargetKey(null);
+    setTargetDraft('');
+  };
+
+  const saveEditTarget = async (cellKey: string, ticker: string, rawValue: string) => {
+    if (!onUpdateUserTarget) return;
+    setSavingTargetKey(cellKey);
+    try {
+      await onUpdateUserTarget(ticker, parseNumericTarget(rawValue));
+      setEditingTargetKey(null);
+      setTargetDraft('');
+    } catch {
+      // keep edit input open on save failure
+    } finally {
+      setSavingTargetKey((curr) => (curr === cellKey ? null : curr));
     }
   };
 
@@ -292,6 +367,69 @@ export function HoldingsView({
     };
   }, [holdings, mutualFundHoldings, etfHoldings, summary.currency, fxRatesToSek]);
 
+  const heldSymbolsKey = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            ...holdings.map((h) => h.ticker),
+            ...mutualFundHoldings.map((h) => h.ticker),
+            ...etfHoldings.map((h) => h.ticker),
+          ]
+            .map((t) => t.trim().toUpperCase())
+            .filter(Boolean)
+        )
+      )
+        .sort()
+        .join(','),
+    [holdings, mutualFundHoldings, etfHoldings]
+  );
+
+  const refreshMetrics = useCallback(
+    async (forceLive = false) => {
+      const symbols = heldSymbolsKey ? heldSymbolsKey.split(',').filter(Boolean) : [];
+      if (symbols.length === 0) {
+        setMetricsMap({});
+        return;
+      }
+      const reqId = ++metricsReqIdRef.current;
+      setLoadingMetrics(true);
+      try {
+        const res = await fetchWatchlistMetrics(symbols, { forceLive });
+        if (reqId !== metricsReqIdRef.current) return;
+        setMetricsMap((prev) => ({ ...prev, ...res.metrics }));
+      } finally {
+        if (reqId === metricsReqIdRef.current) {
+          setLoadingMetrics(false);
+        }
+      }
+    },
+    [heldSymbolsKey]
+  );
+
+  useEffect(() => {
+    const current = new Set(heldSymbolsKey ? heldSymbolsKey.split(',').filter(Boolean) : []);
+    let hasNew = false;
+    current.forEach((s) => {
+      if (!prevSymbolsRef.current.has(s)) hasNew = true;
+    });
+    prevSymbolsRef.current = current;
+    void refreshMetrics(hasNew);
+  }, [heldSymbolsKey, refreshMetrics]);
+
+  const compareNullableMetric = (
+    av: number | null | undefined,
+    bv: number | null | undefined,
+    dir: number
+  ): number => {
+    const aNorm = typeof av === 'number' && Number.isFinite(av) ? av : null;
+    const bNorm = typeof bv === 'number' && Number.isFinite(bv) ? bv : null;
+    if (aNorm === null && bNorm === null) return 0;
+    if (aNorm === null) return 1;
+    if (bNorm === null) return -1;
+    return (aNorm - bNorm) * dir;
+  };
+
   const filteredUnified = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = q
@@ -307,9 +445,26 @@ export function HoldingsView({
       const dir = sortAsc ? 1 : -1;
       if (sortKey === 'ticker') return a.ticker.localeCompare(b.ticker) * dir;
       if (sortKey === 'marketValue') return (a.marketValueSummary - b.marketValueSummary) * dir;
+      if (sortKey === 'userTargetPrice') {
+        return compareNullableMetric(
+          userTargets[a.ticker.toUpperCase()],
+          userTargets[b.ticker.toUpperCase()],
+          dir
+        );
+      }
+      if (
+        sortKey === 'analystTargetPrice' ||
+        sortKey === 'sma50' ||
+        sortKey === 'sma200' ||
+        sortKey === 'rsi14'
+      ) {
+        const ma = metricsMap[a.ticker.toUpperCase()];
+        const mb = metricsMap[b.ticker.toUpperCase()];
+        return compareNullableMetric(ma?.[sortKey], mb?.[sortKey], dir);
+      }
       return (a[sortKey] - b[sortKey]) * dir;
     });
-  }, [combined.rows, search, sortKey, sortAsc]);
+  }, [combined.rows, search, sortKey, sortAsc, metricsMap, userTargets]);
 
   const filteredStocks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -322,9 +477,26 @@ export function HoldingsView({
     return [...list].sort((a, b) => {
       const dir = sortAsc ? 1 : -1;
       if (sortKey === 'ticker') return a.ticker.localeCompare(b.ticker) * dir;
+      if (sortKey === 'userTargetPrice') {
+        return compareNullableMetric(
+          userTargets[a.ticker.toUpperCase()],
+          userTargets[b.ticker.toUpperCase()],
+          dir
+        );
+      }
+      if (
+        sortKey === 'analystTargetPrice' ||
+        sortKey === 'sma50' ||
+        sortKey === 'sma200' ||
+        sortKey === 'rsi14'
+      ) {
+        const ma = metricsMap[a.ticker.toUpperCase()];
+        const mb = metricsMap[b.ticker.toUpperCase()];
+        return compareNullableMetric(ma?.[sortKey], mb?.[sortKey], dir);
+      }
       return (a[sortKey] - b[sortKey]) * dir;
     });
-  }, [holdings, search, sortKey, sortAsc]);
+  }, [holdings, search, sortKey, sortAsc, metricsMap, userTargets]);
 
   const tabs: { id: HoldingsTab; label: string; count: number; icon: typeof Briefcase }[] = [
     { id: 'all', label: 'All Holdings', count: combined.totalCount, icon: Briefcase },
@@ -545,15 +717,27 @@ export function HoldingsView({
                   allocation weights
                 </p>
               </div>
-              <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search ticker, name, or type..."
-                  className="w-60 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshMetrics(true)}
+                  disabled={loadingMetrics || combined.rows.length === 0}
+                  title="Refresh SMA50, SMA200, RSI14 & Analyst Targets"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-600 hover:text-blue-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingMetrics ? 'animate-spin' : ''}`} />
+                  Metrics
+                </button>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search ticker, name, or type..."
+                    className="w-60 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
             </div>
 
@@ -657,15 +841,65 @@ export function HoldingsView({
                           <ArrowUpDown className="h-3 w-3" />
                         </button>
                       </th>
-                      <th className="px-3 py-3 text-right font-medium">ER %</th>
-                      <th className="px-3 py-3 text-right font-medium">
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">ER %</th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('analystTargetPrice')}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                        >
+                          Analyst Target
+                          {renderSortIcon('analystTargetPrice')}
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('userTargetPrice')}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                        >
+                          User Target
+                          {renderSortIcon('userTargetPrice')}
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('sma50')}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                        >
+                          SMA50
+                          {renderSortIcon('sma50')}
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('sma200')}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                        >
+                          SMA200
+                          {renderSortIcon('sma200')}
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('rsi14')}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                        >
+                          RSI14
+                          {renderSortIcon('rsi14')}
+                        </button>
+                      </th>
+                      <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => toggleSort('weight')}
                           className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
                         >
                           Weight
-                          <ArrowUpDown className="h-3 w-3" />
+                          {renderSortIcon('weight')}
                         </button>
                       </th>
                       <th className="px-5 py-3 text-right font-medium">Actions</th>
@@ -675,6 +909,47 @@ export function HoldingsView({
                     {filteredUnified.map((row) => {
                       const rowDayPos = row.dayChangePercent >= 0;
                       const heatmapClass = getHeatmapClass(row.totalReturnPercent);
+                      const sym = row.ticker.toUpperCase();
+                      const m = metricsMap[sym];
+                      const isLoadingRow = loadingMetrics && !m;
+
+                      const analystTarget = m?.analystTargetPrice ?? null;
+                      const analystDiffPct =
+                        analystTarget !== null && row.currentPrice > 0
+                          ? ((analystTarget - row.currentPrice) / row.currentPrice) * 100
+                          : null;
+                      const analystTitle =
+                        analystTarget !== null
+                          ? [
+                              `Mean Target: ${formatCurrency(analystTarget, row.currency)}`,
+                              m?.analystTargetMedian !== null && m?.analystTargetMedian !== undefined
+                                ? `Median Target: ${formatCurrency(m.analystTargetMedian, row.currency)}`
+                                : '',
+                              m?.analystTargetLow !== null &&
+                              m?.analystTargetHigh !== null &&
+                              m?.analystTargetLow !== undefined &&
+                              m?.analystTargetHigh !== undefined
+                                ? `Range: ${formatCurrency(m.analystTargetLow, row.currency)} – ${formatCurrency(m.analystTargetHigh, row.currency)}`
+                                : '',
+                              m?.analystCount ? `Analysts: ${m.analystCount}` : '',
+                              m?.recommendationKey ? `Consensus: ${m.recommendationKey.toUpperCase()}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join('\n')
+                          : 'Analyst target price unavailable for this instrument';
+
+                      const rawUserTarget = userTargets[sym];
+                      const hasUserTarget =
+                        typeof rawUserTarget === 'number' && Number.isFinite(rawUserTarget);
+                      const userTargetVal = hasUserTarget ? rawUserTarget : null;
+                      const userTargetDiffPct =
+                        userTargetVal !== null && row.currentPrice > 0
+                          ? ((userTargetVal - row.currentPrice) / row.currentPrice) * 100
+                          : null;
+                      const targetCellKey = `all:${row.id}`;
+                      const isEditingTarget = editingTargetKey === targetCellKey;
+                      const isSavingTarget = savingTargetKey === targetCellKey;
+
                       return (
                         <tr
                           key={row.id}
@@ -691,7 +966,7 @@ export function HoldingsView({
                           </td>
                           <td className="px-3 py-3.5">
                             <span
-                              className={`font-mono text-[11px] font-semibold uppercase tracking-wide ${KIND_TEXT_STYLES[row.kind]}`}
+                              className={`font-mono text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap ${KIND_TEXT_STYLES[row.kind]}`}
                             >
                               {KIND_LABELS[row.kind]} · {row.currency}
                             </span>
@@ -699,13 +974,13 @@ export function HoldingsView({
                           <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                             {formatShares(row.quantity)}
                           </td>
-                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {formatCurrency(row.avgCost, row.currency)}
                           </td>
-                          <td className="px-3 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-white">
+                          <td className="px-3 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                             {formatCurrency(row.currentPrice, row.currency)}
                           </td>
-                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums">
+                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                             <div
                               className={
                                 rowDayPos
@@ -719,10 +994,10 @@ export function HoldingsView({
                               {formatSignedCurrency(row.dayChange, row.currency)}
                             </div>
                           </td>
-                          <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                          <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                             {formatCurrency(row.marketValue, row.currency)}
                           </td>
-                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums">
+                          <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                             <div className="inline-flex flex-col items-end gap-0.5">
                               <span
                                 className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-semibold ${heatmapClass}`}
@@ -738,6 +1013,158 @@ export function HoldingsView({
                             {row.expenseRatio && row.expenseRatio > 0
                               ? `${row.expenseRatio.toFixed(2)}%`
                               : '—'}
+                          </td>
+                          <td
+                            className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap"
+                            title={analystTitle}
+                          >
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : analystTarget !== null ? (
+                              <>
+                                <div className="text-xs text-slate-800 dark:text-slate-200">
+                                  {formatCurrency(analystTarget, row.currency)}
+                                </div>
+                                {analystDiffPct !== null && (
+                                  <div
+                                    className={`text-[10px] ${
+                                      analystDiffPct >= 0
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {formatPercent(analystDiffPct)}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                          <td
+                            className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {isEditingTarget ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  autoFocus
+                                  value={targetDraft}
+                                  disabled={isSavingTarget}
+                                  onChange={(e) => setTargetDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void saveEditTarget(targetCellKey, row.ticker, targetDraft);
+                                    } else if (e.key === 'Escape') {
+                                      cancelEditTarget();
+                                    }
+                                  }}
+                                  placeholder="Target"
+                                  className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSavingTarget}
+                                  onClick={() =>
+                                    void saveEditTarget(targetCellKey, row.ticker, targetDraft)
+                                  }
+                                  aria-label="Save user target price"
+                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingTarget}
+                                  onClick={cancelEditTarget}
+                                  aria-label="Cancel edit"
+                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => startEditTarget(targetCellKey, userTargetVal)}
+                                title={
+                                  hasUserTarget
+                                    ? `Your Target: ${formatCurrency(userTargetVal!, row.currency)} (click to edit)`
+                                    : 'Click to set your own target price'
+                                }
+                                className="group/cell ml-auto block text-right"
+                              >
+                                {hasUserTarget ? (
+                                  <>
+                                    <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
+                                      <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                      <span>{formatCurrency(userTargetVal!, row.currency)}</span>
+                                    </div>
+                                    {userTargetDiffPct !== null && (
+                                      <div
+                                        className={`text-[10px] ${
+                                          userTargetDiffPct >= 0
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }`}
+                                      >
+                                        {formatPercent(userTargetDiffPct)}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                    Set target
+                                    <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
+                              <span className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma50, row.currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
+                              <span className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma200, row.currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
+                              <span
+                                className={`text-xs ${
+                                  m.rsi14 >= 70
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : m.rsi14 <= 30
+                                      ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {m.rsi14.toFixed(1)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
                           </td>
                           <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                             {row.weight.toFixed(1)}%
@@ -800,15 +1227,27 @@ export function HoldingsView({
                 Weighted-average invested · Live market valuation · Performance heatmap
               </p>
             </div>
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search ticker or name..."
-                className="w-52 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void refreshMetrics(true)}
+                disabled={loadingMetrics || holdings.length === 0}
+                title="Refresh SMA50, SMA200, RSI14 & Analyst Targets"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-600 hover:text-blue-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMetrics ? 'animate-spin' : ''}`} />
+                Metrics
+              </button>
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search ticker or name..."
+                  className="w-52 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
             </div>
           </div>
 
@@ -893,14 +1332,64 @@ export function HoldingsView({
                         <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-right font-medium">
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('analystTargetPrice')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                      >
+                        Analyst Target
+                        {renderSortIcon('analystTargetPrice')}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('userTargetPrice')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                      >
+                        User Target
+                        {renderSortIcon('userTargetPrice')}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('sma50')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                      >
+                        SMA50
+                        {renderSortIcon('sma50')}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('sma200')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                      >
+                        SMA200
+                        {renderSortIcon('sma200')}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('rsi14')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
+                      >
+                        RSI14
+                        {renderSortIcon('rsi14')}
+                      </button>
+                    </th>
+                    <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => toggleSort('weight')}
                         className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-200"
                       >
                         Weight
-                        <ArrowUpDown className="h-3 w-3" />
+                        {renderSortIcon('weight')}
                       </button>
                     </th>
                     <th className="px-5 py-3 text-right font-medium">Actions</th>
@@ -910,6 +1399,47 @@ export function HoldingsView({
                   {filteredStocks.map((h) => {
                     const stockDayPos = h.dayChangePercent >= 0;
                     const heatmapClass = getHeatmapClass(h.totalReturnPercent);
+                    const sym = h.ticker.toUpperCase();
+                    const m = metricsMap[sym];
+                    const isLoadingRow = loadingMetrics && !m;
+
+                    const analystTarget = m?.analystTargetPrice ?? null;
+                    const analystDiffPct =
+                      analystTarget !== null && h.currentPrice > 0
+                        ? ((analystTarget - h.currentPrice) / h.currentPrice) * 100
+                        : null;
+                    const analystTitle =
+                      analystTarget !== null
+                        ? [
+                            `Mean Target: ${formatCurrency(analystTarget, h.currency)}`,
+                            m?.analystTargetMedian !== null && m?.analystTargetMedian !== undefined
+                              ? `Median Target: ${formatCurrency(m.analystTargetMedian, h.currency)}`
+                              : '',
+                            m?.analystTargetLow !== null &&
+                            m?.analystTargetHigh !== null &&
+                            m?.analystTargetLow !== undefined &&
+                            m?.analystTargetHigh !== undefined
+                              ? `Range: ${formatCurrency(m.analystTargetLow, h.currency)} – ${formatCurrency(m.analystTargetHigh, h.currency)}`
+                              : '',
+                            m?.analystCount ? `Analysts: ${m.analystCount}` : '',
+                            m?.recommendationKey ? `Consensus: ${m.recommendationKey.toUpperCase()}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join('\n')
+                        : 'Analyst target price unavailable for this instrument';
+
+                    const rawUserTarget = userTargets[sym];
+                    const hasUserTarget =
+                      typeof rawUserTarget === 'number' && Number.isFinite(rawUserTarget);
+                    const userTargetVal = hasUserTarget ? rawUserTarget : null;
+                    const userTargetDiffPct =
+                      userTargetVal !== null && h.currentPrice > 0
+                        ? ((userTargetVal - h.currentPrice) / h.currentPrice) * 100
+                        : null;
+                    const targetCellKey = `stocks:${h.ticker}`;
+                    const isEditingTarget = editingTargetKey === targetCellKey;
+                    const isSavingTarget = savingTargetKey === targetCellKey;
+
                     return (
                       <tr
                         key={h.ticker}
@@ -932,13 +1462,13 @@ export function HoldingsView({
                         <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                           {formatShares(h.shares)}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {formatCurrency(h.avgCost, h.currency)}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-white">
+                        <td className="px-3 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                           {formatCurrency(h.currentPrice, h.currency)}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums">
+                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                           <div
                             className={
                               stockDayPos
@@ -952,10 +1482,10 @@ export function HoldingsView({
                             {formatSignedCurrency(h.dayChange, h.currency)}
                           </div>
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                        <td className="px-3 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                           {formatCurrency(h.marketValue, h.currency)}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums">
+                        <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                           <div className="inline-flex flex-col items-end gap-0.5">
                             <span
                               className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-semibold ${heatmapClass}`}
@@ -966,6 +1496,158 @@ export function HoldingsView({
                               {formatSignedCurrency(h.totalReturn, h.currency)}
                             </span>
                           </div>
+                        </td>
+                        <td
+                          className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap"
+                          title={analystTitle}
+                        >
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : analystTarget !== null ? (
+                            <>
+                              <div className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(analystTarget, h.currency)}
+                              </div>
+                              {analystDiffPct !== null && (
+                                <div
+                                  className={`text-[10px] ${
+                                    analystDiffPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {formatPercent(analystDiffPct)}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+                        <td
+                          className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isEditingTarget ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                autoFocus
+                                value={targetDraft}
+                                disabled={isSavingTarget}
+                                onChange={(e) => setTargetDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void saveEditTarget(targetCellKey, h.ticker, targetDraft);
+                                  } else if (e.key === 'Escape') {
+                                    cancelEditTarget();
+                                  }
+                                }}
+                                placeholder="Target"
+                                className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingTarget}
+                                onClick={() =>
+                                  void saveEditTarget(targetCellKey, h.ticker, targetDraft)
+                                }
+                                aria-label="Save user target price"
+                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingTarget}
+                                onClick={cancelEditTarget}
+                                aria-label="Cancel edit"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => startEditTarget(targetCellKey, userTargetVal)}
+                              title={
+                                hasUserTarget
+                                  ? `Your Target: ${formatCurrency(userTargetVal!, h.currency)} (click to edit)`
+                                  : 'Click to set your own target price'
+                              }
+                              className="group/cell ml-auto block text-right"
+                            >
+                              {hasUserTarget ? (
+                                <>
+                                  <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
+                                    <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                    <span>{formatCurrency(userTargetVal!, h.currency)}</span>
+                                  </div>
+                                  {userTargetDiffPct !== null && (
+                                    <div
+                                      className={`text-[10px] ${
+                                        userTargetDiffPct >= 0
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : 'text-rose-600 dark:text-rose-400'
+                                      }`}
+                                    >
+                                      {formatPercent(userTargetDiffPct)}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                  Set target
+                                  <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                </span>
+                              )}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
+                            <span className="text-xs text-slate-800 dark:text-slate-200">
+                              {formatCurrency(m.sma50, h.currency)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
+                            <span className="text-xs text-slate-800 dark:text-slate-200">
+                              {formatCurrency(m.sma200, h.currency)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {isLoadingRow ? (
+                            <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                          ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
+                            <span
+                              className={`text-xs ${
+                                m.rsi14 >= 70
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : m.rsi14 <= 30
+                                    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {m.rsi14.toFixed(1)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">N/A</span>
+                          )}
                         </td>
                         <td className="px-3 py-3.5 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
                           {h.weight.toFixed(1)}%

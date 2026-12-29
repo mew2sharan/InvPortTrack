@@ -188,6 +188,7 @@ export interface SheetHoldingRecord {
   totalReturn?: number;
   returnPercent?: number;
   source?: string; // e.g. 'Trades Ledger' | 'Pre-existing' | 'Pre-existing + Trades'
+  userTargetPrice?: number | null;
 }
 
 export interface PortfolioSummary {
