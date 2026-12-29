@@ -34,7 +34,9 @@ import {
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
 import { formatCurrency, formatPercent } from '../utils/portfolioMath';
 import {
+  looksLikeTicker,
   registerCanonicalStockName,
+  resolveAliasTicker,
   resolveCanonicalStockName,
 } from '../utils/stockNameResolver';
 import { StockTechnicalChart } from './StockTechnicalChart';
@@ -170,6 +172,7 @@ export function WatchlistView({
   const [searchResults, setSearchResults] = useState<TickerSearchResult[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [addingItem, setAddingItem] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
@@ -198,6 +201,8 @@ export function WatchlistView({
   >({});
 
   const reqIdRef = useRef(0);
+  const searchReqIdRef = useRef(0);
+  const lastSearchQueryRef = useRef('');
   const prevSymbolsRef = useRef<Set<string>>(new Set());
   const symbolsKey = useMemo(
     () =>
@@ -257,17 +262,28 @@ export function WatchlistView({
   // Autocomplete search for Stocks, ETFs, and Mutual Funds
   useEffect(() => {
     const clean = query.trim();
-    if (clean.length < 1) {
+    const cleanLower = clean.toLowerCase();
+    if (!cleanLower) {
+      searchReqIdRef.current += 1;
+      lastSearchQueryRef.current = '';
       setSearchResults([]);
       setSearching(false);
       return;
     }
+    const reqId = ++searchReqIdRef.current;
     setSearching(true);
     const timer = window.setTimeout(async () => {
-      const results = await searchMarketTickers(clean).catch(() => []);
-      setSearchResults(results);
-      setSearching(false);
-    }, 220);
+      try {
+        const results = await searchMarketTickers(clean).catch(() => []);
+        if (reqId !== searchReqIdRef.current) return;
+        lastSearchQueryRef.current = cleanLower;
+        setSearchResults(results);
+      } finally {
+        if (reqId === searchReqIdRef.current) {
+          setSearching(false);
+        }
+      }
+    }, 200);
     return () => window.clearTimeout(timer);
   }, [query]);
 
@@ -330,47 +346,98 @@ export function WatchlistView({
 
   const handleManualAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingItem) return;
     setAddError(null);
     const raw = query.trim();
     if (!raw) return;
 
-    // If there's an exact match or top search result, use it; otherwise allow raw ticker
+    const cleanLower = raw.toLowerCase();
     const upper = raw.toUpperCase();
-    const exactMatch =
-      searchResults.find((r) => r.symbol.toUpperCase() === upper) || searchResults[0];
+    const dotClass = upper.match(/^([A-Z]{1,5})\.([AB])$/);
+    const hyphenUpper = dotClass ? `${dotClass[1]}-${dotClass[2]}` : upper;
+    const aliasResolved = resolveAliasTicker(raw);
 
-    if (exactMatch && (exactMatch.symbol.toUpperCase() === upper || !/^[A-Z0-9.^=-]{1,16}$/.test(upper))) {
+    let hits: TickerSearchResult[] =
+      lastSearchQueryRef.current === cleanLower && !searching ? searchResults : [];
+
+    if (hits.length === 0 || (aliasResolved && !hits.some((h) => h.symbol.toUpperCase() === aliasResolved))) {
+      setAddingItem(true);
+      try {
+        hits = await searchMarketTickers(aliasResolved || raw).catch(() => []);
+        if (hits.length === 0 && aliasResolved) {
+          hits = await searchMarketTickers(raw).catch(() => []);
+        }
+      } finally {
+        setAddingItem(false);
+      }
+    }
+
+    const exactHit = hits.find((r) => {
+      const symUp = r.symbol.toUpperCase();
+      return (
+        symUp === upper ||
+        symUp === hyphenUpper ||
+        (aliasResolved !== null && symUp === aliasResolved)
+      );
+    });
+
+    if (exactHit) {
       handleSelectSuggestion({
-        ticker: exactMatch.symbol,
-        name: exactMatch.name,
-        assetType: mapQuoteTypeToAssetType(exactMatch.type),
-        exchange: exactMatch.exchange,
+        ticker: exactHit.symbol,
+        name: exactHit.name,
+        assetType: mapQuoteTypeToAssetType(exactHit.type),
+        exchange: exactHit.exchange,
       });
       return;
     }
 
-    if (!/^[A-Z0-9.^=-]{1,16}$/.test(upper)) {
-      // Search synchronously if user pressed Enter quickly before debounce finished
-      const hits = await searchMarketTickers(raw).catch(() => []);
-      if (hits.length > 0) {
-        const best = hits[0];
-        handleSelectSuggestion({
-          ticker: best.symbol,
-          name: best.name,
-          assetType: mapQuoteTypeToAssetType(best.type),
-          exchange: best.exchange,
-        });
-        return;
-      }
-      setAddError('No matching stock, ETF, or mutual fund found. Try a ticker symbol like AAPL or VOO.');
+    if (aliasResolved) {
+      handleSelectSuggestion({
+        ticker: aliasResolved,
+        name: resolveCanonicalStockName(aliasResolved),
+        assetType: aliasResolved.startsWith('GBSE.') || aliasResolved === 'XACTHDIV.ST' ? 'ETF' : 'STOCK',
+      });
       return;
     }
 
-    handleSelectSuggestion({
-      ticker: upper,
-      name: upper,
-      assetType: 'STOCK',
-    });
+    const prefixExchangeHit = hits.find((r) => r.symbol.toUpperCase().startsWith(`${upper}.`));
+    if (prefixExchangeHit) {
+      handleSelectSuggestion({
+        ticker: prefixExchangeHit.symbol,
+        name: prefixExchangeHit.name,
+        assetType: mapQuoteTypeToAssetType(prefixExchangeHit.type),
+        exchange: prefixExchangeHit.exchange,
+      });
+      return;
+    }
+
+    const isLikelyRawTicker =
+      looksLikeTicker(raw) &&
+      (/[.^=-]/.test(upper) || raw === upper);
+
+    if (hits.length > 0 && (!isLikelyRawTicker || hits[0].symbol.toUpperCase() === upper)) {
+      const best = hits[0];
+      handleSelectSuggestion({
+        ticker: best.symbol,
+        name: best.name,
+        assetType: mapQuoteTypeToAssetType(best.type),
+        exchange: best.exchange,
+      });
+      return;
+    }
+
+    if (looksLikeTicker(raw) && /^[A-Z0-9.^=-]{1,20}$/.test(hyphenUpper)) {
+      handleSelectSuggestion({
+        ticker: hyphenUpper,
+        name: resolveCanonicalStockName(hyphenUpper) || hyphenUpper,
+        assetType: 'STOCK',
+      });
+      return;
+    }
+
+    setAddError(
+      `No matching stock, ETF, or mutual fund found for "${raw}". Select a suggestion or include the exchange suffix (e.g. AAPL, INVE-B.ST, GBSE.MI).`
+    );
   };
 
   const startInlineEdit = (item: WatchlistItem, field: EditableWatchlistField) => {
@@ -622,11 +689,15 @@ export function WatchlistView({
                   className="w-full rounded-md border border-slate-300 bg-white py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
 
-                {showDropdown && (searchResults.length > 0 || searching) && (
+                {showDropdown && query.trim().length > 0 && (
                   <div className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
                     {searching && searchResults.length === 0 ? (
                       <div className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
                         Searching global markets...
+                      </div>
+                    ) : searchResults.length === 0 ? (
+                      <div className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                        No matches found. For non-US listings, try adding the exchange suffix (e.g. .ST, .MI, .DE, .L).
                       </div>
                     ) : (
                       searchResults.map((res) => {
@@ -672,11 +743,11 @@ export function WatchlistView({
 
               <button
                 type="submit"
-                disabled={!query.trim()}
+                disabled={!query.trim() || addingItem}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add
+                {addingItem ? 'Finding...' : 'Add'}
               </button>
             </form>
 

@@ -108,6 +108,8 @@ interface SnapshotChartFile {
   rows: CompactRow[];
 }
 
+type DirectoryEntry = [string, string, string, string]; // [symbol, name, exchange, 'E'|'F'|'M'|'I'|'C']
+
 const CHART_CACHE_TTL_MS = 5 * 60 * 1000;
 const QUOTE_CACHE_TTL_MS = 60 * 1000;
 
@@ -115,6 +117,8 @@ const clientChartCache = new Map<string, { data: MarketChartData; expiresAt: num
 const clientQuoteCache = new Map<string, { data: MarketQuote; expiresAt: number }>();
 const snapshotRawRowsCache = new Map<string, SnapshotChartFile>();
 let snapshotIndexPromise: Promise<SnapshotIndex | null> | null = null;
+let snapshotDirectoryPromise: Promise<DirectoryEntry[] | null> | null = null;
+let snapshotDirectoryMap: Map<string, DirectoryEntry> | null = null;
 
 function getBaseUrl(): string {
   const base = (import.meta as any).env?.BASE_URL || '/';
@@ -209,13 +213,60 @@ async function loadSnapshotChartFile(symbol: string, forceReload = false): Promi
   }
 }
 
+async function loadSnapshotDirectory(): Promise<DirectoryEntry[] | null> {
+  if (!snapshotDirectoryPromise) {
+    snapshotDirectoryPromise = (async () => {
+      try {
+        const res = await fetch(`${getBaseUrl()}market-snapshot/directory.json`, {
+          cache: 'default',
+        });
+        if (!res.ok) {
+          snapshotDirectoryPromise = null;
+          return null;
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('text/html')) {
+          snapshotDirectoryPromise = null;
+          return null;
+        }
+        const parsed = (await res.json()) as DirectoryEntry[];
+        if (!Array.isArray(parsed) || parsed.length === 0) {
+          snapshotDirectoryPromise = null;
+          return null;
+        }
+        const lookup = new Map<string, DirectoryEntry>();
+        parsed.forEach((entry) => {
+          if (Array.isArray(entry) && entry[0]) {
+            lookup.set(String(entry[0]).toUpperCase(), entry);
+          }
+        });
+        snapshotDirectoryMap = lookup;
+        return parsed;
+      } catch {
+        snapshotDirectoryPromise = null;
+        return null;
+      }
+    })();
+  }
+  return snapshotDirectoryPromise;
+}
+
+function directoryTypeToQuoteType(code?: string): string {
+  if (code === 'F') return 'ETF';
+  if (code === 'M') return 'MUTUALFUND';
+  if (code === 'I') return 'INDEX';
+  if (code === 'C') return 'CRYPTOCURRENCY';
+  return 'EQUITY';
+}
+
 function generateFallbackQuote(symbol: string): MarketQuote {
   const upper = symbol.trim().toUpperCase();
   const known = BASELINE_PRICES[upper];
+  const dirEntry = snapshotDirectoryMap?.get(upper);
   const basePrice = known?.price || 150.0;
   const currency = inferCurrencyFromTicker(upper, known?.currency);
-  const exchange = known?.exchange || (upper.endsWith('.ST') ? 'NASDAQ OMX' : 'NYSE');
-  const name = known?.name || upper;
+  const exchange = known?.exchange || dirEntry?.[2] || (upper.endsWith('.ST') ? 'NASDAQ OMX' : 'NYSE');
+  const name = CANONICAL_STOCK_NAMES[upper] || known?.name || dirEntry?.[1] || upper;
 
   return {
     symbol: upper,
@@ -1119,72 +1170,140 @@ export async function fetchMarketChart(
 }
 
 export async function searchMarketTickers(query: string): Promise<TickerSearchResult[]> {
-  const q = query.trim().toLowerCase();
+  const trimmed = query.trim();
+  const q = trimmed.toLowerCase();
   if (!q) return [];
+  const qUpper = trimmed.toUpperCase();
+  const dotClass = qUpper.match(/^([A-Z]{1,5})\.([AB])$/);
+  const hyphenUpper = dotClass ? `${dotClass[1]}-${dotClass[2]}` : qUpper;
   const aliasMatch = resolveAliasTicker(q);
   const isGitHubPages = typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
   if (!isGitHubPages) {
     try {
-      const res = await fetch(`/api/market/search?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/market/search?q=${encodeURIComponent(trimmed)}`);
       if (res.ok) {
         const data = (await res.json()) as { results?: TickerSearchResult[] };
         if (data?.results && data.results.length > 0) return data.results;
       }
     } catch {
-      // Fall through to snapshot index
+      // Fall through to snapshot & global static directory
     }
   }
 
-  const snapshot = await loadSnapshotIndex();
+  const [snapshot, directory] = await Promise.all([
+    loadSnapshotIndex().catch(() => null),
+    loadSnapshotDirectory().catch(() => null),
+  ]);
   const source: Record<string, { name: string; exchange: string }> = snapshot?.quotes || BASELINE_PRICES;
-  const results: TickerSearchResult[] = [];
+  const scored: Array<{ score: number; result: TickerSearchResult }> = [];
+  const seen = new Set<string>();
   const compactQ = q.replace(/[\s.,-]+/g, '');
+
+  const pushScored = (score: number, result: TickerSearchResult) => {
+    const symKey = result.symbol.toUpperCase();
+    if (seen.has(symKey)) return;
+    seen.add(symKey);
+    scored.push({ score, result });
+  };
 
   if (aliasMatch) {
     const info = source[aliasMatch] || BASELINE_PRICES[aliasMatch];
-    results.push({
+    const dir = snapshotDirectoryMap?.get(aliasMatch);
+    pushScored(1000, {
       symbol: aliasMatch,
-      name: CANONICAL_STOCK_NAMES[aliasMatch] || info?.name || aliasMatch,
-      exchange: info?.exchange || '',
-      type: aliasMatch.startsWith('^') ? 'INDEX' : aliasMatch === 'GBSE.MI' || aliasMatch === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
+      name: CANONICAL_STOCK_NAMES[aliasMatch] || info?.name || dir?.[1] || aliasMatch,
+      exchange: info?.exchange || dir?.[2] || '',
+      type:
+        aliasMatch.startsWith('^')
+          ? 'INDEX'
+          : aliasMatch === 'GBSE.MI' || aliasMatch === 'XACTHDIV.ST'
+            ? 'ETF'
+            : dir?.[3]
+              ? directoryTypeToQuoteType(dir[3])
+              : 'EQUITY',
     });
   }
 
   Object.entries(source).forEach(([symbol, info]) => {
-    if (aliasMatch && symbol === aliasMatch) return;
-    const displayName = CANONICAL_STOCK_NAMES[symbol] || info.name;
-    const compactName = displayName.toLowerCase().replace(/[\s.,-]+/g, '');
-    if (
-      symbol.toLowerCase().includes(q) ||
-      displayName.toLowerCase().includes(q) ||
-      (compactQ.length >= 4 && compactName.includes(compactQ))
-    ) {
-      results.push({
+    const symUpper = symbol.toUpperCase();
+    const displayName = CANONICAL_STOCK_NAMES[symUpper] || info.name;
+    const nameLower = displayName.toLowerCase();
+    const compactName = nameLower.replace(/[\s.,-]+/g, '');
+    let score = 0;
+    if (symUpper === qUpper || symUpper === hyphenUpper) score = 980;
+    else if (symUpper.startsWith(`${qUpper}.`) || symUpper.startsWith(`${qUpper}-`)) score = 900;
+    else if (symUpper.startsWith(qUpper)) score = 820;
+    else if (nameLower.startsWith(q)) score = 700;
+    else if (symUpper.includes(qUpper) || nameLower.includes(q)) score = 520;
+    else if (compactQ.length >= 4 && compactName.includes(compactQ)) score = 420;
+
+    if (score > 0) {
+      pushScored(score, {
         symbol,
         name: displayName,
         exchange: info.exchange,
-        type: symbol.startsWith('^') ? 'INDEX' : symbol.startsWith('GBSE.') || symbol === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
+        type: symUpper.startsWith('^')
+          ? 'INDEX'
+          : symUpper.startsWith('GBSE.') || symUpper === 'XACTHDIV.ST' || ['SPY', 'QQQ', 'VOO', 'VTI', 'SCHD', 'GLD'].includes(symUpper)
+            ? 'ETF'
+            : 'EQUITY',
       });
     }
   });
 
+  // Search full bundled 15,000+ global stock & ETF directory (works offline on GitHub Pages)
+  if (directory && directory.length > 0) {
+    for (let i = 0; i < directory.length; i++) {
+      const [symbol, name, exchange, typeCode] = directory[i];
+      const symUpper = symbol.toUpperCase();
+      if (seen.has(symUpper)) continue;
+      const nameLower = name.toLowerCase();
+      let score = 0;
+      if (symUpper === qUpper || symUpper === hyphenUpper) score = 960;
+      else if (symUpper.startsWith(`${qUpper}.`) || symUpper.startsWith(`${qUpper}-`)) score = 860;
+      else if (symUpper.startsWith(qUpper)) score = 760;
+      else if (nameLower.startsWith(q)) score = 640;
+      else if (nameLower.includes(` ${q}`)) score = 500;
+      else if (q.length >= 2 && (symUpper.includes(qUpper) || nameLower.includes(q))) score = 360;
+
+      if (score > 0) {
+        pushScored(score, {
+          symbol,
+          name,
+          exchange,
+          type: directoryTypeToQuoteType(typeCode),
+        });
+      }
+    }
+  }
+
   // Check static alias table in case symbol wasn't in source map
   Object.entries(COMPANY_NAME_ALIASES).forEach(([alias, sym]) => {
-    if ((alias.includes(q) || q.includes(alias)) && !results.some((r) => r.symbol === sym)) {
+    if ((alias.includes(q) || q.includes(alias)) && !seen.has(sym.toUpperCase())) {
       const info = source[sym] || BASELINE_PRICES[sym];
       const canonical = CANONICAL_STOCK_NAMES[sym];
-      if (info || canonical) {
-        results.push({
+      const dir = snapshotDirectoryMap?.get(sym.toUpperCase());
+      if (info || canonical || dir) {
+        pushScored(450, {
           symbol: sym,
-          name: canonical || info?.name || sym,
-          exchange: info?.exchange || '',
-          type: sym.startsWith('GBSE.') || sym === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
+          name: canonical || info?.name || dir?.[1] || sym,
+          exchange: info?.exchange || dir?.[2] || '',
+          type:
+            sym.startsWith('GBSE.') || sym === 'XACTHDIV.ST'
+              ? 'ETF'
+              : dir?.[3]
+                ? directoryTypeToQuoteType(dir[3])
+                : 'EQUITY',
         });
       }
     }
   });
 
-  return results.slice(0, 8);
+  return scored
+    .sort((a, b) => b.score - a.score || a.result.symbol.length - b.result.symbol.length)
+    .slice(0, 8)
+    .map((entry) => entry.result);
 }
 
 export async function fetchDividendInfo(

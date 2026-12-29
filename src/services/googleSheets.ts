@@ -1757,13 +1757,18 @@ export async function readWatchlistFromSheet(
   );
   const startIdx = hasHeader ? 1 : 0;
 
-  const findCol = (patterns: string[], fallback: number): number => {
-    const found = headerRow.findIndex((h) => patterns.some((p) => h === p || h.includes(p)));
+  const findCol = (patterns: string[], fallback: number, exclude: string[] = []): number => {
+    const found = headerRow.findIndex(
+      (h) =>
+        h.length > 0 &&
+        !exclude.some((ex) => h.includes(ex)) &&
+        patterns.some((p) => h === p || h.includes(p))
+    );
     return found !== -1 ? found : fallback;
   };
 
-  const colName = hasHeader ? findCol(['stock name', 'name', 'company'], 0) : 0;
-  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'code'], 1) : 1;
+  const colName = hasHeader ? findCol(['stock name', 'name', 'company'], 0, ['ticker']) : 0;
+  const colTicker = hasHeader ? findCol(['ticker', 'symbol', 'isin', 'code'], 1, ['name']) : 1;
   const colType = hasHeader ? findCol(['assettype', 'type', 'category'], 2) : 2;
   const colExchange = hasHeader ? findCol(['exchange', 'market'], 3) : 3;
   const colCurrency = hasHeader ? findCol(['currency', 'cur', 'ccy'], 4) : 4;
@@ -1791,10 +1796,19 @@ export async function readWatchlistFromSheet(
 
     const rawName = normalizeStockName(String(row[colName] ?? ''));
     const rawTicker = normalizeStockName(String(row[colTicker] ?? '')).toUpperCase();
-    const ticker =
-      rawTicker && looksLikeTicker(rawTicker)
-        ? rawTicker
-        : resolveTickerFromName(rawName) || (looksLikeTicker(rawName) ? rawName.toUpperCase() : '');
+    let ticker = '';
+    if (rawTicker && looksLikeTicker(rawTicker)) {
+      ticker = rawTicker;
+    } else if (rawTicker) {
+      ticker =
+        resolveTickerFromName(rawTicker) ||
+        (rawName ? resolveTickerFromName(rawName) : null) ||
+        (/^[A-Z0-9.^=-]{1,20}$/.test(rawTicker) ? rawTicker : '');
+    } else if (rawName) {
+      ticker =
+        resolveTickerFromName(rawName) ||
+        (looksLikeTicker(rawName) ? rawName.toUpperCase() : '');
+    }
 
     if (!ticker) continue;
 
@@ -1837,7 +1851,8 @@ export async function readWatchlistFromSheet(
 }
 
 function buildWatchlistRowValues(item: Omit<WatchlistItem, 'id' | 'rowIndex'>): (string | number)[] {
-  const sym = item.ticker.trim().toUpperCase();
+  const rawSym = item.ticker.trim().toUpperCase();
+  const sym = resolveTickerFromName(rawSym) || rawSym;
   const canonicalName = resolveCanonicalStockName(sym, { candidateName: item.name });
   if (canonicalName && canonicalName.toUpperCase() !== sym) {
     registerCanonicalStockName(sym, canonicalName);

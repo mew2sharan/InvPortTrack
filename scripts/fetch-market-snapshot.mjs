@@ -625,6 +625,81 @@ async function fetchRateToSek(currency) {
   return null;
 }
 
+async function buildGlobalDirectory(outRoot, snapshotQuotes) {
+  const map = new Map();
+  const upsert = (symbol, name, exchange, typeCode) => {
+    const sym = String(symbol || '').trim().toUpperCase();
+    const nm = String(name || '').trim();
+    if (!sym || !nm || sym.length > 20) return;
+    if (!map.has(sym)) {
+      map.set(sym, [sym, nm, String(exchange || '').trim(), typeCode || 'E']);
+    }
+  };
+
+  // 1. Snapshot quotes first (highest priority, preserves exact Nordic/European suffixes & ETP names)
+  Object.entries(snapshotQuotes || {}).forEach(([sym, q]) => {
+    const upper = sym.toUpperCase();
+    const typeCode = upper.startsWith('^')
+      ? 'I'
+      : upper.endsWith('-USD')
+        ? 'C'
+        : upper.startsWith('GBSE.') ||
+            ['SPY', 'QQQ', 'VOO', 'VTI', 'SCHD', 'GLD', 'XACTHDIV.ST'].includes(upper)
+          ? 'F'
+          : 'E';
+    upsert(upper, q?.name || CANONICAL_ETP_NAMES[upper] || upper, q?.exchange || '', typeCode);
+  });
+
+  // 2. SEC EDGAR US & ADR stocks / funds
+  try {
+    const secRes = await fetch('https://www.sec.gov/files/company_tickers_exchange.json', {
+      headers: { 'User-Agent': 'MeridianPortfolio/1.0 (support@meridian-portfolio.app)' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (secRes.ok) {
+      const secJson = await secRes.json();
+      const fields = Array.isArray(secJson?.fields) ? secJson.fields : [];
+      const rows = Array.isArray(secJson?.data) ? secJson.data : [];
+      const idxName = fields.indexOf('name') >= 0 ? fields.indexOf('name') : 1;
+      const idxTicker = fields.indexOf('ticker') >= 0 ? fields.indexOf('ticker') : 2;
+      const idxExch = fields.indexOf('exchange') >= 0 ? fields.indexOf('exchange') : 3;
+      for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        upsert(row[idxTicker], row[idxName], row[idxExch] || 'US', 'E');
+      }
+    }
+  } catch {
+    // Non-fatal: keep directory build resilient
+  }
+
+  // 3. NASDAQ ETF screener (~5,700 ETFs)
+  try {
+    const etfRes = await fetch(
+      'https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=6000&download=true',
+      {
+        headers: { 'User-Agent': HEADERS['User-Agent'], Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    if (etfRes.ok) {
+      const etfJson = await etfRes.json();
+      const rows = etfJson?.data?.data?.rows || etfJson?.data?.rows || [];
+      for (const row of rows) {
+        upsert(row?.symbol, row?.companyName, 'US ETF', 'F');
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  if (map.size < 200) return;
+
+  const dirPath = path.join(outRoot, 'directory.json');
+  fs.writeFileSync(dirPath, JSON.stringify(Array.from(map.values())));
+  const kb = (fs.statSync(dirPath).size / 1024).toFixed(1);
+  console.log(`Wrote ${dirPath} (${map.size} searchable instruments, ${kb} KB).`);
+}
+
 async function main() {
   console.log(`Fetching real market snapshot for ${SYMBOLS.length} symbols...`);
   const outRoot = path.resolve(process.cwd(), 'public', 'market-snapshot');
@@ -710,6 +785,8 @@ async function main() {
 
   const idxKb = (fs.statSync(indexPath).size / 1024).toFixed(1);
   console.log(`Wrote ${indexPath} (${idxKb} KB) and ${fetchedCount} chart files.`);
+
+  await buildGlobalDirectory(outRoot, quotes);
 }
 
 main().catch((err) => {

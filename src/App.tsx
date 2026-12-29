@@ -2231,16 +2231,31 @@ export default function App() {
                 })();
               }}
               onAddItem={(item) => {
-                const sym = item.ticker.trim().toUpperCase();
+                const rawSym = item.ticker.trim().toUpperCase();
+                const sym = resolveTickerFromName(rawSym) || rawSym;
                 const currentList = connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems;
                 if (currentList.some((w) => w.ticker.toUpperCase() === sym)) return;
 
+                const canonicalName = resolveCanonicalStockName(sym, {
+                  candidateName: item.name,
+                  existingTrades: trades,
+                  quotes,
+                });
+
                 if (accessToken && connectedSheet) {
+                  const tempId = `${sym}-pending-${Date.now()}`;
                   const newRow: Omit<WatchlistItem, 'id' | 'rowIndex'> = {
                     ...item,
                     ticker: sym,
+                    name: canonicalName || item.name || sym,
                     addedAt: Date.now(),
                   };
+
+                  // Show optimistically immediately while persisting to Google Sheets
+                  setSheetWatchlist((prev) => [
+                    { ...newRow, id: tempId },
+                    ...prev,
+                  ]);
 
                   void (async () => {
                     try {
@@ -2303,7 +2318,7 @@ export default function App() {
 
                       pushToast(
                         'Saved to Watchlist Sheet',
-                        `${item.name} (${sym}) added to "${ensured.tab.title}" tab.`,
+                        `${newRow.name} (${sym}) added to "${ensured.tab.title}" tab.`,
                         'gain'
                       );
 
@@ -2314,6 +2329,7 @@ export default function App() {
                         }
                       });
                     } catch (err: any) {
+                      setSheetWatchlist((prev) => prev.filter((w) => w.id !== tempId));
                       if (err?.name === 'AuthExpiredError') {
                         handleAuthExpired();
                         return;
@@ -2330,6 +2346,7 @@ export default function App() {
                 const next: WatchlistItem = {
                   ...item,
                   ticker: sym,
+                  name: canonicalName || item.name || sym,
                   id: `${sym}-${Date.now()}`,
                   addedAt: Date.now(),
                 };

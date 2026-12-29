@@ -1636,24 +1636,31 @@ async function createServer() {
     try {
       const compactUpper = q.toUpperCase().replace(/[\s.,-]+/g, '');
       const aliasTarget = SERVER_SYMBOL_ALIASES[q.toUpperCase()] || SERVER_SYMBOL_ALIASES[compactUpper];
+      const dotClassMatch = q.trim().match(/^([A-Za-z]{1,5})\.([AB])$/i);
+      const searchQueries = dotClassMatch
+        ? [`${dotClassMatch[1].toUpperCase()}-${dotClassMatch[2].toUpperCase()}`, q]
+        : [q];
 
       let rawQuotes: any[] = [];
-      for (const fuzzy of [false, true]) {
-        const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
-          q
-        )}&quotesCount=10&newsCount=0&enableFuzzyQuery=${fuzzy}`;
-        const response = await fetch(url, { headers: YAHOO_HEADERS });
-        if (!response.ok) continue;
-        const json = (await response.json()) as any;
-        const candidateQuotes = (Array.isArray(json?.quotes) ? json.quotes : []).filter(
-          (item: any) =>
-            item?.symbol &&
-            ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'MUTUALFUND'].includes(item.quoteType)
-        );
-        if (candidateQuotes.length > 0) {
-          rawQuotes = candidateQuotes;
-          break;
+      for (const sq of searchQueries) {
+        for (const fuzzy of [false, true]) {
+          const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
+            sq
+          )}&quotesCount=10&newsCount=0&enableFuzzyQuery=${fuzzy}`;
+          const response = await fetch(url, { headers: YAHOO_HEADERS });
+          if (!response.ok) continue;
+          const json = (await response.json()) as any;
+          const candidateQuotes = (Array.isArray(json?.quotes) ? json.quotes : []).filter(
+            (item: any) =>
+              item?.symbol &&
+              ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'MUTUALFUND'].includes(item.quoteType)
+          );
+          if (candidateQuotes.length > 0) {
+            rawQuotes = candidateQuotes;
+            break;
+          }
         }
+        if (rawQuotes.length > 0) break;
       }
 
       const results = rawQuotes.slice(0, 8).map((item: any) => {
