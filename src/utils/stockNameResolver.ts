@@ -59,6 +59,9 @@ export const CANONICAL_STOCK_NAMES: Record<string, string> = {
   'ESSITY-B.ST': 'Essity AB ser. B',
   'TELIA.ST': 'Telia Company AB',
   'AZN.ST': 'AstraZeneca PLC',
+  'AZN.L': 'AstraZeneca PLC',
+  AZN: 'AstraZeneca PLC',
+  'ENX.PA': 'Euronext N.V.',
   'ABB.ST': 'ABB Ltd',
   'KINV-B.ST': 'Kinnevik AB ser. B',
   'LATO-B.ST': 'Investment AB Latour ser. B',
@@ -119,6 +122,12 @@ export const COMPANY_NAME_ALIASES: Record<string, string> = {
   telia: 'TELIA.ST',
   essity: 'ESSITY-B.ST',
   astrazeneca: 'AZN.ST',
+  'astra zenca': 'AZN.ST',
+  astrazenca: 'AZN.ST',
+  euronext: 'ENX.PA',
+  'euronext nv': 'ENX.PA',
+  'euronext n.v.': 'ENX.PA',
+  euronextnv: 'ENX.PA',
   kinnevik: 'KINV-B.ST',
   latour: 'LATO-B.ST',
   getinge: 'GETI-B.ST',
@@ -195,6 +204,8 @@ export function looksLikeTicker(raw: string): boolean {
   if (!cleaned || /\s/.test(cleaned)) return false;
   if (resolveAliasTicker(cleaned)) return false;
   if (!/^[A-Za-z0-9.^=-]{1,18}$/.test(cleaned)) return false;
+  // Standard 12-character ISINs (e.g. SE0011527613 for Avanza Global, LU... / IE... mutual funds)
+  if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/i.test(cleaned)) return true;
   // Suffixed / hyphenated / index / commodity symbols (e.g. VOLCAR-B.ST, BRK-B, ^GSPC, GC=F)
   if (/[.^=-]/.test(cleaned)) return true;
   // Pure alphanumeric tickers without exchange suffix are at most 5 characters (e.g. AAPL, GOOGL, MSFT, V)

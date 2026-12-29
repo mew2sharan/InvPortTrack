@@ -374,9 +374,11 @@ export function WatchlistView({
 
     const exactHit = hits.find((r) => {
       const symUp = r.symbol.toUpperCase();
+      const isinUp = (r.isin || '').toUpperCase();
       return (
         symUp === upper ||
         symUp === hyphenUpper ||
+        (isinUp !== '' && isinUp === upper) ||
         (aliasResolved !== null && symUp === aliasResolved)
       );
     });
@@ -725,8 +727,10 @@ export function WatchlistView({
                               <div className="truncate font-medium text-slate-900 dark:text-slate-100">
                                 {res.name}
                               </div>
-                              <div className="font-mono text-[10px] text-slate-400">
+                              <div className="truncate font-mono text-[10px] text-slate-400">
                                 {res.symbol} · {assetTypeLabel(aType)}
+                                {res.isin && res.isin !== res.symbol ? ` · ${res.isin}` : ''}
+                                {typeof res.fee === 'number' ? ` · Fee ${res.fee.toFixed(2)}%` : ''}
                                 {res.exchange ? ` · ${res.exchange}` : ''}
                               </div>
                             </div>

@@ -108,7 +108,88 @@ interface SnapshotChartFile {
   rows: CompactRow[];
 }
 
-type DirectoryEntry = [string, string, string, string]; // [symbol, name, exchange, 'E'|'F'|'M'|'I'|'C']
+type DirectoryEntry = [string, string, string, string, string?, (number | null)?]; // [symbol, name, exchange, 'E'|'F'|'M'|'I'|'C', isin?, fee?]
+
+interface NordicQuoteEntry {
+  n: string;
+  p: number | null;
+  c: number;
+  cur: string;
+  ter: number | null;
+  t: 'M' | 'F' | 'E';
+  ex: string;
+  isin?: string;
+}
+
+interface NordicQuotesFile {
+  updatedAt: number;
+  quotes: Record<string, NordicQuoteEntry>;
+  byIsin: Record<string, string>;
+}
+
+interface PrecomputedDirectoryItem {
+  symbol: string;
+  name: string;
+  exchange: string;
+  quoteType: string;
+  isin: string;
+  fee?: number;
+  cleanName: string;
+  coreName: string;
+  compactCore: string;
+  nameTokens: string[];
+  otc: boolean;
+}
+
+const CORPORATE_SUFFIX_REGEX =
+  /\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|llc|lp|llp|ab|asa|as|ag|sa|se|nv|bv|oyj|abp|spa|gmbh|kgaa|srl|holding|holdings|group|publ|ser|class)\b/g;
+
+function cleanSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\./g, '')
+    .replace(/[,''"`&/()-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getSearchCore(cleaned: string): string {
+  return cleaned.replace(CORPORATE_SUFFIX_REGEX, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function boundedLevenshtein(a: string, b: string, maxDist = 2): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  let prev = new Array<number>(n + 1);
+  let curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function isOtcListing(symbolUpper: string, exchange: string): boolean {
+  const ex = exchange.toUpperCase();
+  if (/\b(OTC|PNK|PINK|GREY|OQB|OBB)\b|OTC MARKETS|OTHER OTC/.test(ex)) return true;
+  if (!ex && /^[A-Z]{4}[FY]$/.test(symbolUpper)) return true;
+  return false;
+}
 
 const CHART_CACHE_TTL_MS = 5 * 60 * 1000;
 const QUOTE_CACHE_TTL_MS = 60 * 1000;
@@ -119,6 +200,10 @@ const snapshotRawRowsCache = new Map<string, SnapshotChartFile>();
 let snapshotIndexPromise: Promise<SnapshotIndex | null> | null = null;
 let snapshotDirectoryPromise: Promise<DirectoryEntry[] | null> | null = null;
 let snapshotDirectoryMap: Map<string, DirectoryEntry> | null = null;
+let snapshotDirectoryByIsin: Map<string, DirectoryEntry> | null = null;
+let precomputedDirectoryCache: PrecomputedDirectoryItem[] | null = null;
+let nordicQuotesPromise: Promise<NordicQuotesFile | null> | null = null;
+let nordicQuotesCache: NordicQuotesFile | null = null;
 
 function getBaseUrl(): string {
   const base = (import.meta as any).env?.BASE_URL || '/';
@@ -131,6 +216,10 @@ const SYMBOL_ALIASES: Record<string, string> = {
   VOLVOCARS: 'VOLCAR-B.ST',
   VOLVOCAR: 'VOLCAR-B.ST',
   NOVONORDISK: 'NOVO-B.CO',
+  ASTRAZENECA: 'AZN.ST',
+  ASTRAZENCA: 'AZN.ST',
+  EURONEXT: 'ENX.PA',
+  EURONEXTNV: 'ENX.PA',
   GBSE: 'GBSE.MI',
   JE00B8DFY052: 'GBSE.MI',
   XACTHDIV: 'XACTHDIV.ST',
@@ -235,12 +324,40 @@ async function loadSnapshotDirectory(): Promise<DirectoryEntry[] | null> {
           return null;
         }
         const lookup = new Map<string, DirectoryEntry>();
+        const byIsin = new Map<string, DirectoryEntry>();
+        const precomputed: PrecomputedDirectoryItem[] = [];
         parsed.forEach((entry) => {
           if (Array.isArray(entry) && entry[0]) {
-            lookup.set(String(entry[0]).toUpperCase(), entry);
+            const symUpper = String(entry[0]).trim().toUpperCase();
+            const rawName = String(entry[1] || symUpper).trim();
+            const exch = String(entry[2] || '').trim();
+            const typeCode = typeof entry[3] === 'string' ? entry[3] : 'E';
+            const isin = typeof entry[4] === 'string' ? entry[4].trim().toUpperCase() : '';
+            const fee = typeof entry[5] === 'number' ? entry[5] : undefined;
+            lookup.set(symUpper, entry);
+            if (isin && !byIsin.has(isin)) {
+              byIsin.set(isin, entry);
+            }
+            const cleanName = cleanSearchText(rawName);
+            const coreName = getSearchCore(cleanName) || cleanName;
+            precomputed.push({
+              symbol: symUpper,
+              name: rawName,
+              exchange: exch,
+              quoteType: directoryTypeToQuoteType(typeCode),
+              isin,
+              fee,
+              cleanName,
+              coreName,
+              compactCore: coreName.replace(/\s+/g, ''),
+              nameTokens: cleanName.split(' ').filter(Boolean),
+              otc: isOtcListing(symUpper, exch),
+            });
           }
         });
         snapshotDirectoryMap = lookup;
+        snapshotDirectoryByIsin = byIsin;
+        precomputedDirectoryCache = precomputed;
         return parsed;
       } catch {
         snapshotDirectoryPromise = null;
@@ -249,6 +366,86 @@ async function loadSnapshotDirectory(): Promise<DirectoryEntry[] | null> {
     })();
   }
   return snapshotDirectoryPromise;
+}
+
+async function loadNordicQuotes(forceReload = false): Promise<NordicQuotesFile | null> {
+  if (forceReload) {
+    nordicQuotesPromise = null;
+  }
+  if (!nordicQuotesPromise) {
+    nordicQuotesPromise = (async () => {
+      try {
+        const res = await fetch(`${getBaseUrl()}market-snapshot/nordic-quotes.json`, {
+          cache: forceReload ? 'no-cache' : 'default',
+        });
+        if (!res.ok) {
+          nordicQuotesPromise = null;
+          return null;
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('text/html')) {
+          nordicQuotesPromise = null;
+          return null;
+        }
+        const parsed = (await res.json()) as NordicQuotesFile;
+        if (!parsed || typeof parsed !== 'object' || !parsed.quotes) {
+          nordicQuotesPromise = null;
+          return null;
+        }
+        nordicQuotesCache = parsed;
+        return parsed;
+      } catch {
+        nordicQuotesPromise = null;
+        return null;
+      }
+    })();
+  }
+  return nordicQuotesPromise;
+}
+
+function resolveNordicEntry(
+  sym: string,
+  nordic: NordicQuotesFile | null
+): { resolvedSym: string; entry: NordicQuoteEntry } | null {
+  if (!nordic?.quotes) return null;
+  const upper = sym.trim().toUpperCase();
+  if (nordic.quotes[upper]) {
+    return { resolvedSym: upper, entry: nordic.quotes[upper] };
+  }
+  const byIsin = nordic.byIsin?.[upper];
+  if (byIsin && nordic.quotes[byIsin]) {
+    return { resolvedSym: byIsin, entry: nordic.quotes[byIsin] };
+  }
+  return null;
+}
+
+function buildQuoteFromNordicEntry(
+  displaySym: string,
+  entry: NordicQuoteEntry
+): MarketQuote | null {
+  if (typeof entry.p !== 'number' || !Number.isFinite(entry.p) || !(entry.p > 0)) return null;
+  const price = Number(entry.p.toFixed(4));
+  const chgPct = typeof entry.c === 'number' && Number.isFinite(entry.c) ? entry.c : 0;
+  const prevClose = chgPct !== -100 ? Number((price / (1 + chgPct / 100)).toFixed(4)) : price;
+  const change = Number((price - prevClose).toFixed(4));
+  return {
+    symbol: displaySym,
+    name: entry.n || displaySym,
+    currency: normalizeCurrency(entry.cur, displaySym),
+    exchange: entry.ex || 'Avanza / Nordnet SE',
+    price,
+    previousClose: prevClose,
+    open: price,
+    dayHigh: price,
+    dayLow: price,
+    volume: 0,
+    change,
+    changePercent: Number(chgPct.toFixed(3)),
+    marketTime: nordicQuotesCache?.updatedAt || Date.now(),
+    marketState: 'CLOSED',
+    sparkline: [],
+    isFallback: false,
+  };
 }
 
 function directoryTypeToQuoteType(code?: string): string {
@@ -350,21 +547,35 @@ export async function fetchMarketQuotes(
     }
   }
 
-  // 2. Real static market snapshot for any symbols not returned live (GitHub Pages / offline fallback)
+  // 2. Real static market snapshot & Nordic bundle for any symbols not returned live (GitHub Pages / offline fallback)
   const missing = unique.filter((sym) => !quotes[sym]);
-  const snapshot = missing.length > 0 ? await loadSnapshotIndex(forceLive) : null;
-  if (Object.keys(quotes).length === 0 && snapshot?.updatedAt) {
-    fetchedAt = snapshot.updatedAt;
+  const [snapshot, nordic] =
+    missing.length > 0
+      ? await Promise.all([
+          loadSnapshotIndex(forceLive),
+          loadNordicQuotes(forceLive),
+        ])
+      : [null, null];
+  if (Object.keys(quotes).length === 0 && (snapshot?.updatedAt || nordic?.updatedAt)) {
+    fetchedAt = snapshot?.updatedAt || nordic?.updatedAt || fetchedAt;
   }
 
   missing.forEach((sym) => {
     const snapSym = resolveSnapshotSymbol(sym);
-    const snapQ = snapshot?.quotes?.[snapSym];
+    const nordicHit = resolveNordicEntry(sym, nordic) || resolveNordicEntry(snapSym, nordic);
+    const snapQ =
+      snapshot?.quotes?.[snapSym] ||
+      (nordicHit ? snapshot?.quotes?.[nordicHit.resolvedSym] : undefined);
+    const nordicQ = nordicHit ? buildQuoteFromNordicEntry(sym, nordicHit.entry) : null;
     const cached = clientQuoteCache.get(sym);
     if (snapQ) {
       quotes[sym] = sym === snapSym ? snapQ : { ...snapQ, symbol: sym };
       sources[sym] = 'snapshot';
       clientQuoteCache.set(sym, { data: quotes[sym], expiresAt: now + QUOTE_CACHE_TTL_MS });
+    } else if (nordicQ) {
+      quotes[sym] = nordicQ;
+      sources[sym] = 'snapshot';
+      clientQuoteCache.set(sym, { data: nordicQ, expiresAt: now + QUOTE_CACHE_TTL_MS });
     } else if (cached) {
       quotes[sym] = cached.data;
       sources[sym] = 'snapshot';
@@ -584,15 +795,22 @@ export async function fetchWatchlistMetrics(
   }
 
   const missing = unique.filter((s) => !metrics[s]);
-  if (missing.length > 0 && Object.keys(metrics).length === 0 && snapshot?.updatedAt) {
-    fetchedAt = snapshot.updatedAt;
+  const nordic = missing.length > 0 ? await loadNordicQuotes(forceLive).catch(() => null) : null;
+  if (missing.length > 0 && Object.keys(metrics).length === 0 && (snapshot?.updatedAt || nordic?.updatedAt)) {
+    fetchedAt = snapshot?.updatedAt || nordic?.updatedAt || fetchedAt;
   }
 
   await Promise.all(
     missing.map(async (sym) => {
       const snapSym = resolveSnapshotSymbol(sym);
-      const sf = snapshot?.fundamentals?.[snapSym];
-      const snapQ = snapshot?.quotes?.[snapSym];
+      const nordicHit = resolveNordicEntry(sym, nordic) || resolveNordicEntry(snapSym, nordic);
+      const sf =
+        snapshot?.fundamentals?.[snapSym] ||
+        (nordicHit ? snapshot?.fundamentals?.[nordicHit.resolvedSym] : undefined);
+      const snapQ =
+        snapshot?.quotes?.[snapSym] ||
+        (nordicHit ? snapshot?.quotes?.[nordicHit.resolvedSym] : undefined) ||
+        (nordicHit ? buildQuoteFromNordicEntry(sym, nordicHit.entry) : null);
       const chart = await fetchMarketChart(sym, '1y', forceLive).catch(() => null);
       if (chart && chart.points.length > 0) {
         metrics[sym] = {
@@ -1119,12 +1337,24 @@ export async function fetchMarketChart(
     return primary;
   }
 
-  // If the symbol was actually a company name or unmapped symbol, try searching for a valid ticker
-  if (!aliasResolved || upper === trimmed.toUpperCase()) {
+  // If symbol was an ETF ISIN mapped in nordic-quotes.json or mutual fund ISIN without direct chart, resolve underlying ticker/name
+  const nordic = await loadNordicQuotes().catch(() => null);
+  const nordicHit = resolveNordicEntry(trimmed, nordic) || resolveNordicEntry(upper, nordic);
+  if (nordicHit && nordicHit.resolvedSym !== upper) {
+    const isinChart = await fetchChartByResolvedSymbol(nordicHit.resolvedSym, range, forceRefresh);
+    if (isinChart && isinChart.points.length > 0) {
+      clientChartCache.set(cacheKey, { data: isinChart, expiresAt: now + CHART_CACHE_TTL_MS });
+      return isinChart;
+    }
+  }
+
+  // If the symbol was actually a company name, unmapped symbol, or Nordic mutual fund ISIN, try searching for a valid chart ticker
+  if (!aliasResolved || upper === trimmed.toUpperCase() || nordicHit?.entry?.n) {
     try {
-      const hits = await searchMarketTickers(trimmed);
+      const hits = await searchMarketTickers(nordicHit?.entry?.n || trimmed);
       const preferred =
-        hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF') || hits[0];
+        hits.find((h) => h.type === 'EQUITY' || h.type === 'ETF' || (h.type === 'MUTUALFUND' && h.symbol.toUpperCase() !== upper)) ||
+        hits[0];
       if (preferred?.symbol && preferred.symbol.toUpperCase() !== upper) {
         const retried = await fetchChartByResolvedSymbol(
           preferred.symbol.toUpperCase(),
@@ -1147,7 +1377,8 @@ export async function fetchMarketChart(
 
   // Honest empty fallback ONLY if live backend, snapshot, and direct fetch are all unavailable
   const cachedQuote = clientQuoteCache.get(upper)?.data;
-  const baseQ = cachedQuote || generateFallbackQuote(upper);
+  const nordicQuote = nordicHit ? buildQuoteFromNordicEntry(upper, nordicHit.entry) : null;
+  const baseQ = cachedQuote || nordicQuote || generateFallbackQuote(upper);
   return {
     symbol: upper,
     name: baseQ.name,
@@ -1191,26 +1422,125 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
     }
   }
 
-  const [snapshot, directory] = await Promise.all([
+  const [snapshot, directory, nordic] = await Promise.all([
     loadSnapshotIndex().catch(() => null),
     loadSnapshotDirectory().catch(() => null),
+    loadNordicQuotes().catch(() => null),
   ]);
   const source: Record<string, { name: string; exchange: string }> = snapshot?.quotes || BASELINE_PRICES;
   const scored: Array<{ score: number; result: TickerSearchResult }> = [];
-  const seen = new Set<string>();
-  const compactQ = q.replace(/[\s.,-]+/g, '');
+  const bestScores = new Map<string, number>();
+
+  const qClean = cleanSearchText(trimmed);
+  const qCore = getSearchCore(qClean) || qClean;
+  const qCompactCore = qCore.replace(/\s+/g, '');
+  const qTokens = qClean.split(' ').filter(Boolean);
+  const qCoreTokens = qCore.split(' ').filter(Boolean);
+
+  const enrichWithNordic = (res: TickerSearchResult): TickerSearchResult => {
+    const nq = nordic?.quotes?.[res.symbol.toUpperCase()];
+    if (!nq) return res;
+    return {
+      ...res,
+      fee: typeof res.fee === 'number' ? res.fee : typeof nq.ter === 'number' ? nq.ter : undefined,
+      isin: res.isin || nq.isin || undefined,
+      currency: res.currency || nq.cur || undefined,
+    };
+  };
 
   const pushScored = (score: number, result: TickerSearchResult) => {
+    if (score <= 0) return;
     const symKey = result.symbol.toUpperCase();
-    if (seen.has(symKey)) return;
-    seen.add(symKey);
-    scored.push({ score, result });
+    const prevScore = bestScores.get(symKey);
+    if (prevScore !== undefined && score <= prevScore) return;
+    bestScores.set(symKey, score);
+    const existingIdx = scored.findIndex((s) => s.result.symbol.toUpperCase() === symKey);
+    const enriched = enrichWithNordic(result);
+    if (existingIdx >= 0) {
+      scored[existingIdx] = { score, result: enriched };
+    } else {
+      scored.push({ score, result: enriched });
+    }
+  };
+
+  const scoreCandidate = (
+    symUpper: string,
+    isinUpper: string,
+    cleanName: string,
+    coreName: string,
+    compactCore: string,
+    nameTokens: string[],
+    otc: boolean
+  ): number => {
+    let score = 0;
+    if (symUpper === qUpper || symUpper === hyphenUpper || (isinUpper && isinUpper === qUpper)) {
+      score = 1000;
+    } else if (symUpper.startsWith(`${qUpper}.`) || symUpper.startsWith(`${qUpper}-`)) {
+      score = 920;
+    } else if (
+      symUpper.startsWith(qUpper) ||
+      (isinUpper && qUpper.length >= 4 && isinUpper.startsWith(qUpper))
+    ) {
+      score = 840;
+    } else if (qClean && (cleanName === qClean || (qCore && coreName === qCore))) {
+      score = 930;
+    } else if (qClean && (cleanName.startsWith(qClean) || (qCore && coreName.startsWith(qCore)))) {
+      score = 820;
+    } else if (
+      qClean &&
+      (cleanName.includes(` ${qClean}`) || (qCore.length >= 3 && coreName.includes(` ${qCore}`)))
+    ) {
+      score = 690;
+    } else if (qClean && (cleanName.includes(qClean) || (qCore.length >= 3 && coreName.includes(qCore)))) {
+      score = 590;
+    } else if (qCompactCore.length >= 4 && compactCore.includes(qCompactCore)) {
+      score = 560;
+    } else if (
+      qCoreTokens.length > 1 &&
+      qCoreTokens.every((t) => coreName.includes(t) || symUpper.toLowerCase().includes(t))
+    ) {
+      score = 540;
+    } else if (
+      qCompactCore.length >= 5 &&
+      compactCore.length >= 5 &&
+      Math.abs(compactCore.length - qCompactCore.length) <= 2 &&
+      (compactCore[0] === qCompactCore[0] ||
+        compactCore[compactCore.length - 1] === qCompactCore[qCompactCore.length - 1])
+    ) {
+      const dist = boundedLevenshtein(qCompactCore, compactCore, 2);
+      if (dist <= 2) {
+        score = 900 - dist * 60;
+      }
+    } else if (
+      qTokens.length > 1 &&
+      qTokens.every(
+        (t) =>
+          cleanName.includes(t) ||
+          symUpper.toLowerCase().includes(t) ||
+          (t.length >= 5 &&
+            nameTokens.some(
+              (nt) =>
+                nt.length >= 5 &&
+                Math.abs(nt.length - t.length) <= 1 &&
+                nt[0] === t[0] &&
+                boundedLevenshtein(t, nt, 1) <= 1
+            ))
+      )
+    ) {
+      score = 480;
+    } else if (qClean.length >= 3 && symUpper.includes(qUpper)) {
+      score = 420;
+    }
+
+    if (score <= 0) return 0;
+    if (otc) score -= 240;
+    return score;
   };
 
   if (aliasMatch) {
     const info = source[aliasMatch] || BASELINE_PRICES[aliasMatch];
     const dir = snapshotDirectoryMap?.get(aliasMatch);
-    pushScored(1000, {
+    pushScored(1050, {
       symbol: aliasMatch,
       name: CANONICAL_STOCK_NAMES[aliasMatch] || info?.name || dir?.[1] || aliasMatch,
       exchange: info?.exchange || dir?.[2] || '',
@@ -1222,21 +1552,38 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
             : dir?.[3]
               ? directoryTypeToQuoteType(dir[3])
               : 'EQUITY',
+      isin: typeof dir?.[4] === 'string' && dir[4] ? dir[4] : undefined,
+      fee: typeof dir?.[5] === 'number' ? dir[5] : undefined,
+    });
+  }
+
+  // Exact ISIN shortcut in static directory
+  const isinDirHit = snapshotDirectoryByIsin?.get(qUpper);
+  if (isinDirHit) {
+    pushScored(990, {
+      symbol: isinDirHit[0],
+      name: isinDirHit[1],
+      exchange: isinDirHit[2],
+      type: directoryTypeToQuoteType(isinDirHit[3]),
+      isin: isinDirHit[4] || undefined,
+      fee: typeof isinDirHit[5] === 'number' ? isinDirHit[5] : undefined,
     });
   }
 
   Object.entries(source).forEach(([symbol, info]) => {
     const symUpper = symbol.toUpperCase();
     const displayName = CANONICAL_STOCK_NAMES[symUpper] || info.name;
-    const nameLower = displayName.toLowerCase();
-    const compactName = nameLower.replace(/[\s.,-]+/g, '');
-    let score = 0;
-    if (symUpper === qUpper || symUpper === hyphenUpper) score = 980;
-    else if (symUpper.startsWith(`${qUpper}.`) || symUpper.startsWith(`${qUpper}-`)) score = 900;
-    else if (symUpper.startsWith(qUpper)) score = 820;
-    else if (nameLower.startsWith(q)) score = 700;
-    else if (symUpper.includes(qUpper) || nameLower.includes(q)) score = 520;
-    else if (compactQ.length >= 4 && compactName.includes(compactQ)) score = 420;
+    const cleanName = cleanSearchText(displayName);
+    const coreName = getSearchCore(cleanName) || cleanName;
+    const score = scoreCandidate(
+      symUpper,
+      '',
+      cleanName,
+      coreName,
+      coreName.replace(/\s+/g, ''),
+      cleanName.split(' ').filter(Boolean),
+      isOtcListing(symUpper, info.exchange || '')
+    );
 
     if (score > 0) {
       pushScored(score, {
@@ -1252,27 +1599,55 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
     }
   });
 
-  // Search full bundled 15,000+ global stock & ETF directory (works offline on GitHub Pages)
-  if (directory && directory.length > 0) {
+  // Search full precomputed 28,000+ global stock, ETF, Avanza & Nordnet directory (works offline on GitHub Pages)
+  const dirItems = precomputedDirectoryCache;
+  if (dirItems && dirItems.length > 0) {
+    for (let i = 0; i < dirItems.length; i++) {
+      const item = dirItems[i];
+      const score = scoreCandidate(
+        item.symbol,
+        item.isin,
+        item.cleanName,
+        item.coreName,
+        item.compactCore,
+        item.nameTokens,
+        item.otc
+      );
+      if (score > 0) {
+        pushScored(score, {
+          symbol: item.symbol,
+          name: CANONICAL_STOCK_NAMES[item.symbol] || item.name,
+          exchange: item.exchange,
+          type: item.quoteType,
+          isin: item.isin || undefined,
+          fee: item.fee,
+        });
+      }
+    }
+  } else if (directory && directory.length > 0) {
     for (let i = 0; i < directory.length; i++) {
-      const [symbol, name, exchange, typeCode] = directory[i];
+      const [symbol, name, exchange, typeCode, rawIsin, rawFee] = directory[i];
       const symUpper = symbol.toUpperCase();
-      if (seen.has(symUpper)) continue;
-      const nameLower = name.toLowerCase();
-      let score = 0;
-      if (symUpper === qUpper || symUpper === hyphenUpper) score = 960;
-      else if (symUpper.startsWith(`${qUpper}.`) || symUpper.startsWith(`${qUpper}-`)) score = 860;
-      else if (symUpper.startsWith(qUpper)) score = 760;
-      else if (nameLower.startsWith(q)) score = 640;
-      else if (nameLower.includes(` ${q}`)) score = 500;
-      else if (q.length >= 2 && (symUpper.includes(qUpper) || nameLower.includes(q))) score = 360;
-
+      const isinUpper = typeof rawIsin === 'string' ? rawIsin.toUpperCase() : '';
+      const cleanName = cleanSearchText(name);
+      const coreName = getSearchCore(cleanName) || cleanName;
+      const score = scoreCandidate(
+        symUpper,
+        isinUpper,
+        cleanName,
+        coreName,
+        coreName.replace(/\s+/g, ''),
+        cleanName.split(' ').filter(Boolean),
+        isOtcListing(symUpper, exchange || '')
+      );
       if (score > 0) {
         pushScored(score, {
           symbol,
           name,
           exchange,
           type: directoryTypeToQuoteType(typeCode),
+          isin: isinUpper || undefined,
+          fee: typeof rawFee === 'number' ? rawFee : undefined,
         });
       }
     }
@@ -1280,7 +1655,8 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
 
   // Check static alias table in case symbol wasn't in source map
   Object.entries(COMPANY_NAME_ALIASES).forEach(([alias, sym]) => {
-    if ((alias.includes(q) || q.includes(alias)) && !seen.has(sym.toUpperCase())) {
+    const cleanAlias = cleanSearchText(alias);
+    if ((cleanAlias.includes(qClean) || (qClean.length >= 4 && qClean.includes(cleanAlias))) && !bestScores.has(sym.toUpperCase())) {
       const info = source[sym] || BASELINE_PRICES[sym];
       const canonical = CANONICAL_STOCK_NAMES[sym];
       const dir = snapshotDirectoryMap?.get(sym.toUpperCase());
@@ -1295,14 +1671,16 @@ export async function searchMarketTickers(query: string): Promise<TickerSearchRe
               : dir?.[3]
                 ? directoryTypeToQuoteType(dir[3])
                 : 'EQUITY',
+          isin: typeof dir?.[4] === 'string' && dir[4] ? dir[4] : undefined,
+          fee: typeof dir?.[5] === 'number' ? dir[5] : undefined,
         });
       }
     }
   });
 
   return scored
-    .sort((a, b) => b.score - a.score || a.result.symbol.length - b.result.symbol.length)
-    .slice(0, 8)
+    .sort((a, b) => b.score - a.score || a.result.name.length - b.result.name.length)
+    .slice(0, 12)
     .map((entry) => entry.result);
 }
 

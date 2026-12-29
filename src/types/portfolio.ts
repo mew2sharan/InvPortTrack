@@ -145,6 +145,9 @@ export interface TickerSearchResult {
   name: string;
   exchange: string;
   type: string;
+  fee?: number;
+  isin?: string;
+  currency?: string;
 }
 
 export interface Holding {

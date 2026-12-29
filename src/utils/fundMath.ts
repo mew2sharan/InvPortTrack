@@ -55,6 +55,9 @@ export interface FundPreset {
 }
 
 export const POPULAR_MUTUAL_FUNDS: FundPreset[] = [
+  { ticker: 'SE0011527613', name: 'Avanza Global', currency: 'SEK', expenseRatio: 0.10, category: 'Global Index (SE)' },
+  { ticker: 'SE0001718388', name: 'Avanza Zero', currency: 'SEK', expenseRatio: 0.00, category: 'Sweden Index (SE)' },
+  { ticker: 'SE0005188836', name: 'Länsförsäkringar Global Index', currency: 'SEK', expenseRatio: 0.21, category: 'Global Index (SE)' },
   { ticker: 'VFIAX', name: 'Vanguard 500 Index Fund Admiral', currency: 'USD', expenseRatio: 0.04, category: 'US Large Blend' },
   { ticker: 'VTSAX', name: 'Vanguard Total Stock Market Index', currency: 'USD', expenseRatio: 0.04, category: 'US Total Market' },
   { ticker: 'FXAIX', name: 'Fidelity 500 Index Fund', currency: 'USD', expenseRatio: 0.015, category: 'US Large Blend' },

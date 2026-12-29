@@ -244,8 +244,8 @@ export function FundTradeModal({
 
     const rawTicker = ticker.trim().toUpperCase();
     const cleanTicker = resolveAliasTicker(rawTicker) || rawTicker;
-    if (!cleanTicker || !/^[A-Z0-9.^=-]{1,20}$/.test(cleanTicker)) {
-      setError(`Enter a valid ${labelSingular} ticker symbol.`);
+    if (!cleanTicker || !/^[A-Z0-9.^=-]{1,22}$/.test(cleanTicker)) {
+      setError(`Enter a valid ${labelSingular} ticker or ISIN.`);
       return;
     }
     if (!date) {
@@ -423,7 +423,7 @@ export function FundTradeModal({
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
-                    {preset.ticker}
+                    {/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(preset.ticker) ? preset.name : preset.ticker}
                   </button>
                 ))}
               </div>
@@ -472,14 +472,14 @@ export function FundTradeModal({
                       void lookupQuote(clean, { applyPrice: !editingRecord });
                     }
                   }}
-                  placeholder={isMutualFund ? 'VFIAX, FXAIX, SWPPX' : 'VOO, SPY, QQQ'}
+                  placeholder={isMutualFund ? 'Avanza Global, SE0011527613, VFIAX' : 'XACTHDIV.ST, EUNL.DE, VOO'}
                   autoComplete="off"
                   className="w-full rounded-md border border-slate-300 bg-white py-2 pr-3 pl-8 font-mono text-sm uppercase text-slate-900 placeholder:normal-case placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
               {showDropdown && searchResults.length > 0 && (
-                <div className="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                <div className="absolute z-20 mt-1 max-h-56 w-full sm:w-96 overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
                   {searchResults.map((item) => (
                     <button
                       key={`${item.symbol}-${item.exchange}`}
@@ -489,6 +489,8 @@ export function FundTradeModal({
                         const sym = item.symbol.toUpperCase();
                         setTicker(sym);
                         setName(item.name || sym);
+                        if (item.currency) setCurrency(item.currency.toUpperCase());
+                        if (typeof item.fee === 'number') setExpenseRatio(String(item.fee));
                         setShowDropdown(false);
                         if (!editingRecord) {
                           priceManuallyEditedRef.current = false;
@@ -500,19 +502,23 @@ export function FundTradeModal({
                         void lookupQuote(sym, {
                           applyPrice: !editingRecord,
                           presetName: item.name,
+                          presetEr: typeof item.fee === 'number' ? item.fee : undefined,
                         });
                       }}
                       className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
                     >
-                      <div className="min-w-0">
-                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {item.symbol}
-                        </span>
-                        <span className="ml-2 truncate text-slate-500 dark:text-slate-400">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-slate-900 dark:text-slate-100">
                           {item.name}
-                        </span>
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {item.symbol}
+                          {item.isin && item.isin !== item.symbol ? ` · ${item.isin}` : ''}
+                          {typeof item.fee === 'number' ? ` · Fee ${item.fee.toFixed(2)}%` : ''}
+                          {item.currency ? ` · ${item.currency}` : ''}
+                        </div>
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                      <span className="shrink-0 font-mono text-[10px] text-slate-400">
                         {item.exchange}
                       </span>
                     </button>

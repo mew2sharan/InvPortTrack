@@ -104,6 +104,15 @@ const SYMBOLS = [
   'SECU-B.ST',
   'NOVO-B.CO',
   // Europe, Gold ETPs, Nordic ETFs & Crypto
+  'ENX.PA',
+  'AZN.L',
+  'ASML.AS',
+  'TTE.PA',
+  'AIR.PA',
+  'SHEL.L',
+  'NESN.SW',
+  'NOVN.SW',
+  'RACE.MI',
   'GBSE.MI',
   'GBSE.PA',
   'XACTHDIV.ST',
@@ -117,6 +126,9 @@ const CANONICAL_ETP_NAMES = {
   'GBSE.MI': 'WisdomTree Physical Gold - EUR Daily Hedged',
   'GBSE.PA': 'WisdomTree Physical Gold - EUR Daily Hedged',
   'XACTHDIV.ST': 'XACT Norden Högutdelande (UCITS ETF)',
+  'ENX.PA': 'Euronext N.V.',
+  'AZN.L': 'AstraZeneca PLC',
+  'AZN.ST': 'AstraZeneca PLC',
 };
 
 const FX_CURRENCIES = ['USD', 'EUR', 'GBP', 'NOK', 'DKK', 'CAD', 'CHF', 'INR', 'HKD', 'SGD', 'JPY', 'AUD'];
@@ -625,32 +637,630 @@ async function fetchRateToSek(currency) {
   return null;
 }
 
+const COUNTRY_TO_YAHOO_SUFFIX = {
+  SE: '.ST',
+  DE: '.DE',
+  DK: '.CO',
+  NO: '.OL',
+  FI: '.HE',
+  FR: '.PA',
+  IT: '.MI',
+  NL: '.AS',
+  GB: '.L',
+  UK: '.L',
+  CH: '.SW',
+  CA: '.TO',
+  BE: '.BR',
+  ES: '.MC',
+  AT: '.VI',
+  IE: '.IR',
+  PT: '.LS',
+  US: '',
+};
+
+const EXCHANGE_LABEL_BY_COUNTRY = {
+  SE: 'Nasdaq Stockholm',
+  DE: 'Xetra',
+  DK: 'Nasdaq Copenhagen',
+  NO: 'Oslo Bors',
+  FI: 'Nasdaq Helsinki',
+  FR: 'Euronext Paris',
+  IT: 'Borsa Italiana',
+  NL: 'Euronext Amsterdam',
+  GB: 'London SE',
+  CH: 'SIX Swiss',
+  BE: 'Euronext Brussels',
+  ES: 'BME Madrid',
+  AT: 'Vienna SE',
+  IE: 'Euronext Dublin',
+  PT: 'Euronext Lisbon',
+  CA: 'TSX',
+  US: 'US',
+};
+
+function normalizeNordnetStockSymbol(rawSym = '', country = '') {
+  let base = String(rawSym || '').trim();
+  if (!base) return '';
+  // Nordnet appends lowercase exchange marker letters on select European venues
+  if (country === 'GB') base = base.replace(/l$/, '');
+  else if (country === 'CH') base = base.replace(/z$/, '');
+  else if (country === 'IT') base = base.replace(/m$/, '');
+  else if (country === 'ES') base = base.replace(/e$/, '');
+  else if (country === 'AT') base = base.replace(/v$/, '');
+  base = base
+    .toUpperCase()
+    .replace(/[\s.]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  if (!base) return '';
+  const suffix = COUNTRY_TO_YAHOO_SUFFIX[country] ?? '';
+  return `${base}${suffix}`;
+}
+
+function parseSwedishNumber(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\s\u00a0]+/g, '')
+    .replace(/\u2212/g, '-')
+    .replace(',', '.');
+  const val = Number.parseFloat(cleaned);
+  return Number.isFinite(val) ? val : null;
+}
+
+function inferAvanzaEtfSuffix(flagCode = '', marketPlaceName = '') {
+  const mp = String(marketPlaceName || '').toLowerCase();
+  const fc = String(flagCode || '').trim().toUpperCase();
+  if (mp.includes('xetra') || mp.includes('frankfurt')) return { suffix: '.DE', exchange: 'Xetra' };
+  if (mp.includes('stockholm') || mp.includes('ngm') || mp.includes('first north')) {
+    return { suffix: '.ST', exchange: 'Nasdaq Stockholm' };
+  }
+  if (mp.includes('toronto') || fc === 'CA') return { suffix: '.TO', exchange: 'TSX' };
+  if (mp.includes('köpenhamn') || mp.includes('copenhagen') || fc === 'DK') {
+    return { suffix: '.CO', exchange: 'Nasdaq Copenhagen' };
+  }
+  if (mp.includes('oslo') || fc === 'NO') return { suffix: '.OL', exchange: 'Oslo Bors' };
+  if (mp.includes('helsingfors') || mp.includes('helsinki') || fc === 'FI') {
+    return { suffix: '.HE', exchange: 'Nasdaq Helsinki' };
+  }
+  if (mp.includes('london') || fc === 'GB' || fc === 'UK') return { suffix: '.L', exchange: 'London SE' };
+  if (mp.includes('paris') || fc === 'FR') return { suffix: '.PA', exchange: 'Euronext Paris' };
+  if (mp.includes('milano') || fc === 'IT') return { suffix: '.MI', exchange: 'Borsa Italiana' };
+  if (mp.includes('amsterdam') || fc === 'NL') return { suffix: '.AS', exchange: 'Euronext Amsterdam' };
+  const suffix = COUNTRY_TO_YAHOO_SUFFIX[fc] ?? '';
+  const exchange = EXCHANGE_LABEL_BY_COUNTRY[fc] || marketPlaceName || 'Avanza';
+  return { suffix, exchange };
+}
+
+function parseAvanzaEtfTitle(rawTitle = '') {
+  const trimmed = String(rawTitle || '').trim();
+  const m = trimmed.match(/^(.*)\s+\(([^()]{1,24})\)$/);
+  if (!m) return null;
+  const cleanName = m[1].trim();
+  const bareTicker = m[2].trim().toUpperCase().replace(/\s+/g, '-');
+  if (!bareTicker || !/^[A-Z0-9.-]{1,18}$/.test(bareTicker)) return null;
+  return { cleanName, bareTicker };
+}
+
+async function fetchAvanzaBundle() {
+  const funds = [];
+  const etfs = [];
+
+  // 1. Avanza Mutual Funds (~1,500+ funds via fund-guide API)
+  try {
+    const firstRes = await fetch('https://www.avanza.se/_api/fund-guide/list', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': HEADERS['User-Agent'],
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ startIndex: 0, limit: 20 }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (firstRes.ok) {
+      const firstJson = await firstRes.json();
+      const total = Math.min(Number(firstJson?.totalNoFunds) || 0, 3500);
+      const collectAvanzaFundPage = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const f of list) {
+          const isin = String(f?.isin || '').trim().toUpperCase();
+          const name = String(f?.name || '').trim();
+          if (!isin || !name) continue;
+          const nav = toFiniteNumber(f?.nav);
+          const chg = toFiniteNumber(f?.developmentOneDay);
+          const fee = toFiniteNumber(f?.totalFee) ?? toFiniteNumber(f?.ongoingFee);
+          funds.push({
+            symbol: isin,
+            isin,
+            name,
+            currency: normalizeCurrency(f?.currencyCode || 'SEK', isin),
+            price: nav !== null && nav > 0 ? round(nav, 4) : null,
+            changePercent: chg !== null ? round(chg, 2) : 0,
+            fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+            exchange: 'Avanza SE',
+          });
+        }
+      };
+
+      collectAvanzaFundPage(firstJson?.fundListViews);
+      const starts = [];
+      for (let idx = 20; idx < total; idx += 20) starts.push(idx);
+      for (let i = 0; i < starts.length; i += 12) {
+        const batch = starts.slice(i, i + 12);
+        const pages = await Promise.all(
+          batch.map(async (startIndex) => {
+            try {
+              const r = await fetch('https://www.avanza.se/_api/fund-guide/list', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'User-Agent': HEADERS['User-Agent'],
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({ startIndex, limit: 20 }),
+                signal: AbortSignal.timeout(9000),
+              });
+              if (!r.ok) return null;
+              return await r.json();
+            } catch {
+              return null;
+            }
+          })
+        );
+        pages.forEach((p) => collectAvanzaFundPage(p?.fundListViews));
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 2. Avanza ETFs across major UCITS, Nordic & Canadian issuers
+  const etfQueries = [
+    'ETF',
+    'UCITS',
+    'XACT',
+    'iShares',
+    'Vanguard',
+    'Xtrackers',
+    'Amundi',
+    'WisdomTree',
+    'Invesco',
+    'SPDR',
+    'VanEck',
+    'UBS',
+    'BNP',
+    'HSBC',
+    'Franklin',
+    'JPMorgan',
+    'Fidelity',
+    'Deka',
+    'Global X',
+    '21Shares',
+    'CoinShares',
+    'Valour',
+    'Virtune',
+    'HANetf',
+  ];
+
+  const seenAvanzaIds = new Set();
+  for (let i = 0; i < etfQueries.length; i += 6) {
+    const batch = etfQueries.slice(i, i + 6);
+    await Promise.all(
+      batch.map(async (query) => {
+        for (let from = 0; from < 400; from += 100) {
+          try {
+            const res = await fetch('https://www.avanza.se/_api/search/filtered-search', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': HEADERS['User-Agent'],
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({
+                query,
+                searchFilter: { types: ['EXCHANGE_TRADED_FUND'] },
+                pagination: { from, size: 100 },
+              }),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (!res.ok) break;
+            const json = await res.json();
+            const hits = Array.isArray(json?.hits) ? json.hits : [];
+            for (const h of hits) {
+              const id = String(h?.orderBookId || '');
+              if (id && seenAvanzaIds.has(id)) continue;
+              if (id) seenAvanzaIds.add(id);
+
+              const parsed = parseAvanzaEtfTitle(h?.title);
+              if (!parsed) continue;
+              const { suffix, exchange } = inferAvanzaEtfSuffix(h?.flagCode, h?.marketPlaceName);
+              const symbol = `${parsed.bareTicker}${suffix}`.toUpperCase();
+              const price = parseSwedishNumber(h?.price?.last);
+              const chg = parseSwedishNumber(h?.price?.todayChangePercent);
+              const currency = normalizeCurrency(h?.price?.currency || 'SEK', symbol);
+
+              etfs.push({
+                symbol,
+                isin: null,
+                name: parsed.cleanName,
+                currency,
+                price: price !== null && price > 0 ? round(price, 4) : null,
+                changePercent: chg !== null ? round(chg, 2) : 0,
+                fee: null,
+                exchange: `${exchange} (Avanza)`,
+              });
+            }
+            if (hits.length < 100 || from + 100 >= (Number(json?.totalNumberOfHits) || 0)) {
+              break;
+            }
+          } catch {
+            break;
+          }
+        }
+      })
+    );
+  }
+
+  return { funds, etfs };
+}
+
+async function fetchNordnetBundle() {
+  const funds = [];
+  const etfs = [];
+  const stocks = [];
+
+  try {
+    const landingRes = await fetch('https://www.nordnet.se/se/marknad/fonder', {
+      headers: { 'User-Agent': HEADERS['User-Agent'] },
+      signal: AbortSignal.timeout(10000),
+    });
+    const setCookies =
+      typeof landingRes.headers.getSetCookie === 'function'
+        ? landingRes.headers.getSetCookie()
+        : [landingRes.headers.get('set-cookie')].filter(Boolean);
+    const cookie = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+    if (!cookie) return { funds, etfs, stocks };
+
+    const reqHeaders = {
+      'client-id': 'NEXT',
+      Cookie: cookie,
+      Referer: 'https://www.nordnet.se/se/marknad/fonder',
+      'User-Agent': HEADERS['User-Agent'],
+      Accept: 'application/json',
+    };
+
+    const fetchAllNordnetList = async (endpoint, handler, maxCap = 4500, batchConcurrency = 12) => {
+      const firstUrl = `https://www.nordnet.se/api/2/instrument_search/query/${endpoint}?limit=100&offset=0`;
+      const firstRes = await fetch(firstUrl, {
+        headers: reqHeaders,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!firstRes.ok) return;
+      const firstJson = await firstRes.json();
+      const total = Math.min(Number(firstJson?.total_hits) || 0, maxCap);
+      if (Array.isArray(firstJson?.results)) handler(firstJson.results);
+
+      const offsets = [];
+      for (let off = 100; off < total; off += 100) offsets.push(off);
+      for (let i = 0; i < offsets.length; i += batchConcurrency) {
+        const batch = offsets.slice(i, i + batchConcurrency);
+        const pages = await Promise.all(
+          batch.map(async (offset) => {
+            try {
+              const r = await fetch(
+                `https://www.nordnet.se/api/2/instrument_search/query/${endpoint}?limit=100&offset=${offset}`,
+                { headers: reqHeaders, signal: AbortSignal.timeout(10000) }
+              );
+              if (!r.ok) return null;
+              return await r.json();
+            } catch {
+              return null;
+            }
+          })
+        );
+        pages.forEach((p) => {
+          if (Array.isArray(p?.results)) handler(p.results);
+        });
+      }
+    };
+
+    // 1. Nordnet Mutual Funds (~1,700 funds)
+    await fetchAllNordnetList('fundlist', (rows) => {
+      for (const r of rows) {
+        const info = r?.instrument_info || {};
+        const isin = String(info.isin || '').trim().toUpperCase();
+        const name = String(info.long_name || info.name || '').trim();
+        if (!isin || !name) continue;
+        const price = toFiniteNumber(r?.price_info?.last?.price);
+        const chg = toFiniteNumber(r?.historical_returns_info?.yield_1d);
+        const fee = toFiniteNumber(r?.fund_info?.fund_total_fee);
+        funds.push({
+          symbol: isin,
+          isin,
+          name,
+          currency: normalizeCurrency(info.currency || 'SEK', isin),
+          price: price !== null && price > 0 ? round(price, 4) : null,
+          changePercent: chg !== null ? round(chg, 2) : 0,
+          fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+          exchange: 'Nordnet SE',
+        });
+      }
+    });
+
+    // 2. Nordnet ETFs (~2,324 ETFs across SE, DE, DK)
+    await fetchAllNordnetList('etflist', (rows) => {
+      for (const r of rows) {
+        const info = r?.instrument_info || {};
+        const bareSym = String(info.symbol || '').trim().toUpperCase().replace(/\s+/g, '-');
+        const name = String(info.long_name || info.name || '').trim();
+        if (!bareSym || !name) continue;
+        const country = String(r?.exchange_info?.exchange_country || '').trim().toUpperCase();
+        const suffix = COUNTRY_TO_YAHOO_SUFFIX[country] ?? '.DE';
+        const symbol = `${bareSym}${suffix}`;
+        const exchange = EXCHANGE_LABEL_BY_COUNTRY[country] || 'Nordnet ETF';
+        const isin = String(info.isin || '').trim().toUpperCase() || null;
+        const price = toFiniteNumber(r?.price_info?.last?.price);
+        const chg =
+          toFiniteNumber(r?.price_info?.diff_pct) ??
+          toFiniteNumber(r?.historical_returns_info?.yield_1d);
+        const fee = toFiniteNumber(r?.fund_info?.fund_total_fee);
+
+        etfs.push({
+          symbol,
+          isin,
+          name,
+          currency: normalizeCurrency(info.currency || 'EUR', symbol),
+          price: price !== null && price > 0 ? round(price, 4) : null,
+          changePercent: chg !== null ? round(chg, 2) : 0,
+          fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+          exchange: `${exchange} (Nordnet)`,
+        });
+      }
+    });
+
+    // 3. Nordnet Stocks (~12,150 Nordic, European, Canadian, and US equities)
+    await fetchAllNordnetList(
+      'stocklist',
+      (rows) => {
+        for (const r of rows) {
+          const info = r?.instrument_info || {};
+          const country = String(r?.exchange_info?.exchange_country || '').trim().toUpperCase();
+          const symbol = normalizeNordnetStockSymbol(info.symbol, country);
+          const name = String(info.long_name || info.name || '').trim();
+          if (!symbol || !name) continue;
+          const exchangeList = Array.isArray(r?.exchange_info?.exchanges) ? r.exchange_info.exchanges : [];
+          const exchange =
+            EXCHANGE_LABEL_BY_COUNTRY[country] ||
+            (typeof exchangeList[0] === 'string' ? exchangeList[0] : 'Nordnet');
+          const isin = String(info.isin || '').trim().toUpperCase() || null;
+          const rawCur = String(info.currency || '').trim();
+          const currency = normalizeCurrency(rawCur || inferCurrencyFromSuffix(symbol), symbol);
+          const rawPrice = toFiniteNumber(r?.price_info?.last?.price);
+          const isPence =
+            rawCur === 'GBX' ||
+            rawCur === 'GBp' ||
+            ((country === 'GB' || country === 'UK') && currency === 'GBP');
+          const price =
+            rawPrice !== null && rawPrice > 0
+              ? round(isPence ? rawPrice * 0.01 : rawPrice, 4)
+              : null;
+          const chg =
+            toFiniteNumber(r?.price_info?.diff_pct) ??
+            toFiniteNumber(r?.historical_returns_info?.yield_1d);
+          stocks.push({
+            symbol,
+            country,
+            isin,
+            name,
+            currency,
+            price,
+            changePercent: chg !== null ? round(chg, 2) : 0,
+            fee: null,
+            exchange,
+          });
+        }
+      },
+      15000,
+      18
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return { funds, etfs, stocks };
+}
+
 async function buildGlobalDirectory(outRoot, snapshotQuotes) {
   const map = new Map();
-  const upsert = (symbol, name, exchange, typeCode) => {
+  const upsert = (symbol, name, exchange, typeCode, isin = null, fee = null) => {
     const sym = String(symbol || '').trim().toUpperCase();
     const nm = String(name || '').trim();
-    if (!sym || !nm || sym.length > 20) return;
+    if (!sym || !nm || sym.length > 22) return;
     if (!map.has(sym)) {
-      map.set(sym, [sym, nm, String(exchange || '').trim(), typeCode || 'E']);
+      const exch = String(exchange || '').trim();
+      const tc = typeCode || 'E';
+      const cleanIsin = isin ? String(isin).trim().toUpperCase() : '';
+      const cleanFee = typeof fee === 'number' && Number.isFinite(fee) ? round(fee, 2) : null;
+      if (cleanIsin || cleanFee !== null) {
+        map.set(sym, [sym, nm, exch, tc, cleanIsin, cleanFee]);
+      } else {
+        map.set(sym, [sym, nm, exch, tc]);
+      }
     }
   };
+
+  // Fetch Avanza & Nordnet Sweden Mutual Funds, ETFs, and Global/European/Nordic Stocks in parallel
+  const [avanza, nordnet] = await Promise.all([fetchAvanzaBundle(), fetchNordnetBundle()]);
+
+  // Build merged Nordic/European quotes & fund/ETF registry (used on GitHub Pages AND live backend)
+  const nordicQuotes = {};
+  const nordicByIsin = {
+    JE00B8DFY052: 'GBSE.MI',
+    SE0009778954: 'XACTHDIV.ST',
+  };
+
+  const mergeNordicEntry = (item, typeCode, sourceTag) => {
+    const sym = String(item?.symbol || '').trim().toUpperCase();
+    if (!sym || sym.length > 22) return;
+    const isin = item.isin ? String(item.isin).trim().toUpperCase() : '';
+    const existing = nordicQuotes[sym];
+    if (!existing) {
+      nordicQuotes[sym] = {
+        n: item.name,
+        p: item.price,
+        c: item.changePercent || 0,
+        cur: item.currency || 'SEK',
+        ter: item.fee,
+        t: typeCode,
+        ex: item.exchange || sourceTag,
+        ...(isin ? { isin } : {}),
+      };
+    } else {
+      if ((existing.p === null || existing.p === undefined) && item.price !== null) {
+        existing.p = item.price;
+        existing.c = item.changePercent || existing.c || 0;
+      }
+      if ((existing.ter === null || existing.ter === undefined) && item.fee !== null) {
+        existing.ter = item.fee;
+      }
+      if (!existing.isin && isin) existing.isin = isin;
+      if (existing.ex && !existing.ex.includes(sourceTag) && (sourceTag === 'Avanza SE' || sourceTag === 'Nordnet SE')) {
+        existing.ex = 'Avanza & Nordnet SE';
+      }
+      if (item.name && item.name.length > existing.n.length && existing.n === sym) {
+        existing.n = item.name;
+      }
+    }
+    if (isin && !nordicByIsin[isin]) {
+      nordicByIsin[isin] = sym;
+    }
+  };
+
+  // Seed priority ETFs first
+  if (snapshotQuotes?.['XACTHDIV.ST']) {
+    const q = snapshotQuotes['XACTHDIV.ST'];
+    mergeNordicEntry(
+      {
+        symbol: 'XACTHDIV.ST',
+        isin: 'SE0009778954',
+        name: CANONICAL_ETP_NAMES['XACTHDIV.ST'],
+        currency: 'SEK',
+        price: q.price,
+        changePercent: q.changePercent,
+        fee: 0.30,
+        exchange: 'Nasdaq Stockholm (Avanza & Nordnet)',
+      },
+      'F',
+      'Avanza & Nordnet'
+    );
+  }
+  if (snapshotQuotes?.['GBSE.MI']) {
+    const q = snapshotQuotes['GBSE.MI'];
+    mergeNordicEntry(
+      {
+        symbol: 'GBSE.MI',
+        isin: 'JE00B8DFY052',
+        name: CANONICAL_ETP_NAMES['GBSE.MI'],
+        currency: 'EUR',
+        price: q.price,
+        changePercent: q.changePercent,
+        fee: 0.25,
+        exchange: 'Borsa Italiana',
+      },
+      'F',
+      'Snapshot'
+    );
+  }
+
+  nordnet.etfs.forEach((e) => mergeNordicEntry(e, 'F', 'Nordnet'));
+  avanza.etfs.forEach((e) => {
+    const isinSkip = e.isin && nordicByIsin[e.isin];
+    if (!isinSkip) mergeNordicEntry(e, 'F', 'Avanza');
+  });
+
+  // Skip writing separate M entry for ETF ISINs already mapped to exchange tickers (e.g. SE0009778954)
+  avanza.funds.forEach((f) => {
+    if (!nordicByIsin[f.isin] || nordicByIsin[f.isin] === f.isin) {
+      mergeNordicEntry(f, 'M', 'Avanza SE');
+    }
+  });
+  nordnet.funds.forEach((f) => {
+    if (!nordicByIsin[f.isin] || nordicByIsin[f.isin] === f.isin) {
+      mergeNordicEntry(f, 'M', 'Nordnet SE');
+    }
+  });
+
+  // Prioritize primary home exchanges when populating quotes & ISIN map so dual-listed stocks
+  // (e.g. ENX.PA on FR before ENXP.LS on PT, AZN.ST/AZN.L before secondary listings) resolve cleanly
+  const COUNTRY_PRIORITY = [
+    'SE',
+    'US',
+    'FR',
+    'DE',
+    'NL',
+    'GB',
+    'DK',
+    'NO',
+    'FI',
+    'CH',
+    'IT',
+    'ES',
+    'BE',
+    'IE',
+    'AT',
+    'PT',
+    'CA',
+  ];
+  const getCountryPriority = (c) => {
+    const idx = COUNTRY_PRIORITY.indexOf(c);
+    return idx >= 0 ? idx : 99;
+  };
+  nordnet.stocks.sort((a, b) => getCountryPriority(a.country) - getCountryPriority(b.country));
+
+  // Keep European & Nordic equity prices inside nordic-quotes.json so EU/Nordic stocks have real quotes on GitHub Pages
+  nordnet.stocks.forEach((s) => {
+    if (s.country !== 'US' && s.country !== 'CA') {
+      mergeNordicEntry(s, 'E', s.exchange);
+    }
+  });
 
   // 1. Snapshot quotes first (highest priority, preserves exact Nordic/European suffixes & ETP names)
   Object.entries(snapshotQuotes || {}).forEach(([sym, q]) => {
     const upper = sym.toUpperCase();
+    const nq = nordicQuotes[upper];
     const typeCode = upper.startsWith('^')
       ? 'I'
       : upper.endsWith('-USD')
         ? 'C'
         : upper.startsWith('GBSE.') ||
+            nq?.t === 'F' ||
             ['SPY', 'QQQ', 'VOO', 'VTI', 'SCHD', 'GLD', 'XACTHDIV.ST'].includes(upper)
           ? 'F'
           : 'E';
-    upsert(upper, q?.name || CANONICAL_ETP_NAMES[upper] || upper, q?.exchange || '', typeCode);
+    upsert(
+      upper,
+      q?.name || CANONICAL_ETP_NAMES[upper] || nq?.n || upper,
+      q?.exchange || nq?.ex || '',
+      typeCode,
+      nq?.isin || null,
+      nq?.ter ?? null
+    );
   });
 
-  // 2. SEC EDGAR US & ADR stocks / funds
+  // 2. Nordnet & Avanza ETFs, Mutual Funds, and European/Nordic Equities
+  Object.entries(nordicQuotes).forEach(([sym, q]) => {
+    upsert(sym, q.n, q.ex, q.t, q.isin || null, q.ter ?? null);
+  });
+
+  // 2b. Nordnet US & Canadian Stocks
+  nordnet.stocks.forEach((s) => {
+    if (s.country === 'US' || s.country === 'CA') {
+      upsert(s.symbol, s.name, s.exchange, 'E', s.isin || null, null);
+    }
+  });
+
+  // 3. SEC EDGAR US & ADR stocks / funds
   try {
     const secRes = await fetch('https://www.sec.gov/files/company_tickers_exchange.json', {
       headers: { 'User-Agent': 'MeridianPortfolio/1.0 (support@meridian-portfolio.app)' },
@@ -672,7 +1282,7 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
     // Non-fatal: keep directory build resilient
   }
 
-  // 3. NASDAQ ETF screener (~5,700 ETFs)
+  // 4. NASDAQ ETF screener (~5,700 US ETFs)
   try {
     const etfRes = await fetch(
       'https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=6000&download=true',
@@ -690,6 +1300,26 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
     }
   } catch {
     // Non-fatal
+  }
+
+  const nordicCount = Object.keys(nordicQuotes).length;
+  if (nordicCount > 0) {
+    const nordicPath = path.join(outRoot, 'nordic-quotes.json');
+    fs.writeFileSync(
+      nordicPath,
+      JSON.stringify({
+        updatedAt: Date.now(),
+        quotes: nordicQuotes,
+        byIsin: nordicByIsin,
+      })
+    );
+    const nKb = (fs.statSync(nordicPath).size / 1024).toFixed(1);
+    const mCount = Object.values(nordicQuotes).filter((x) => x.t === 'M').length;
+    const fCount = Object.values(nordicQuotes).filter((x) => x.t === 'F').length;
+    const eCount = Object.values(nordicQuotes).filter((x) => x.t === 'E').length;
+    console.log(
+      `Wrote ${nordicPath} (${mCount} Mutual Funds, ${fCount} ETFs, ${eCount} European/Nordic Equities, total ${nordicCount} entries, ${nKb} KB).`
+    );
   }
 
   if (map.size < 200) return;

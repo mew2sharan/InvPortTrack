@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -118,6 +119,10 @@ const SERVER_SYMBOL_ALIASES: Record<string, string> = {
   INVESTORAB: 'INVE-B.ST',
   HANDELSBANKEN: 'SHB-A.ST',
   SWEDBANK: 'SWED-A.ST',
+  ASTRAZENECA: 'AZN.ST',
+  ASTRAZENCA: 'AZN.ST',
+  EURONEXT: 'ENX.PA',
+  EURONEXTNV: 'ENX.PA',
   GBSE: 'GBSE.MI',
   JE00B8DFY052: 'GBSE.MI',
   WISDOMTREEPHYSICALGOLD: 'GBSE.MI',
@@ -130,15 +135,400 @@ const SERVER_SYMBOL_ALIASES: Record<string, string> = {
 };
 
 const SERVER_CANONICAL_NAMES: Record<string, string> = {
+  'ENX.PA': 'Euronext N.V.',
+  'AZN.ST': 'AstraZeneca PLC',
+  'AZN.L': 'AstraZeneca PLC',
+  AZN: 'AstraZeneca PLC',
   'GBSE.MI': 'WisdomTree Physical Gold - EUR Daily Hedged',
   'GBSE.PA': 'WisdomTree Physical Gold - EUR Daily Hedged',
   'XACTHDIV.ST': 'XACT Norden Högutdelande (UCITS ETF)',
 };
 
+const CORPORATE_SUFFIX_REGEX =
+  /\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|llc|lp|llp|ab|asa|as|ag|sa|se|nv|bv|oyj|abp|spa|gmbh|kgaa|srl|holding|holdings|group|publ|ser|class)\b/g;
+
+function cleanSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\./g, '')
+    .replace(/[,''"`&/()-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getSearchCore(cleaned: string): string {
+  return cleaned.replace(CORPORATE_SUFFIX_REGEX, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function boundedLevenshtein(a: string, b: string, maxDist = 2): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  let prev = new Array<number>(n + 1);
+  let curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const v = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function isOtcExchange(symbolUpper: string, exchange: string): boolean {
+  const ex = exchange.toUpperCase();
+  if (/\b(OTC|PNK|PINK|GREY|OQB|OBB)\b|OTC MARKETS|OTHER OTC/.test(ex)) return true;
+  if (!ex && /^[A-Z]{4}[FY]$/.test(symbolUpper)) return true;
+  return false;
+}
+
+interface ParsedSearchQuery {
+  qUpper: string;
+  hyphenUpper: string;
+  qClean: string;
+  qCore: string;
+  qCompact: string;
+  qCompactCore: string;
+  qTokens: string[];
+  qCoreTokens: string[];
+}
+
+function parseSearchQuery(query: string): ParsedSearchQuery {
+  const trimmed = query.trim();
+  const qUpper = trimmed.toUpperCase();
+  const dotClass = qUpper.match(/^([A-Z]{1,5})\.([AB])$/);
+  const hyphenUpper = dotClass ? `${dotClass[1]}-${dotClass[2]}` : qUpper;
+  const qClean = cleanSearchText(trimmed);
+  const qCore = getSearchCore(qClean) || qClean;
+  const qCompact = qClean.replace(/\s+/g, '');
+  const qCompactCore = qCore.replace(/\s+/g, '');
+  const qTokens = qClean.split(' ').filter(Boolean);
+  const qCoreTokens = qCore.split(' ').filter(Boolean);
+  return { qUpper, hyphenUpper, qClean, qCore, qCompact, qCompactCore, qTokens, qCoreTokens };
+}
+
+interface IndexedInstrument {
+  symbol: string;
+  name: string;
+  exchange: string;
+  type: string;
+  isin?: string;
+  fee?: number;
+  currency?: string;
+  cleanName: string;
+  coreName: string;
+  compactCore: string;
+  nameTokens: string[];
+  otc: boolean;
+}
+
+function scoreIndexedInstrument(pq: ParsedSearchQuery, item: IndexedInstrument): number {
+  const symUpper = item.symbol;
+  const isinUpper = item.isin || '';
+  let score = 0;
+
+  if (symUpper === pq.qUpper || symUpper === pq.hyphenUpper || (isinUpper && isinUpper === pq.qUpper)) {
+    score = 1000;
+  } else if (symUpper.startsWith(`${pq.qUpper}.`) || symUpper.startsWith(`${pq.qUpper}-`)) {
+    score = 920;
+  } else if (
+    symUpper.startsWith(pq.qUpper) ||
+    (isinUpper && pq.qUpper.length >= 4 && isinUpper.startsWith(pq.qUpper))
+  ) {
+    score = 840;
+  } else if (pq.qClean && (item.cleanName === pq.qClean || (pq.qCore && item.coreName === pq.qCore))) {
+    score = 930;
+  } else if (pq.qClean && (item.cleanName.startsWith(pq.qClean) || (pq.qCore && item.coreName.startsWith(pq.qCore)))) {
+    score = 820;
+  } else if (
+    pq.qClean &&
+    (item.cleanName.includes(` ${pq.qClean}`) || (pq.qCore.length >= 3 && item.coreName.includes(` ${pq.qCore}`)))
+  ) {
+    score = 690;
+  } else if (pq.qClean && (item.cleanName.includes(pq.qClean) || (pq.qCore.length >= 3 && item.coreName.includes(pq.qCore)))) {
+    score = 590;
+  } else if (pq.qCompactCore.length >= 4 && item.compactCore.includes(pq.qCompactCore)) {
+    score = 560;
+  } else if (
+    pq.qCoreTokens.length > 1 &&
+    pq.qCoreTokens.every((t) => item.coreName.includes(t) || symUpper.toLowerCase().includes(t))
+  ) {
+    score = 540;
+  } else if (
+    pq.qCompactCore.length >= 5 &&
+    item.compactCore.length >= 5 &&
+    Math.abs(item.compactCore.length - pq.qCompactCore.length) <= 2 &&
+    (item.compactCore[0] === pq.qCompactCore[0] ||
+      item.compactCore[item.compactCore.length - 1] === pq.qCompactCore[pq.qCompactCore.length - 1])
+  ) {
+    const dist = boundedLevenshtein(pq.qCompactCore, item.compactCore, 2);
+    if (dist <= 2) {
+      score = 900 - dist * 60;
+    }
+  } else if (
+    pq.qTokens.length > 1 &&
+    pq.qTokens.every(
+      (t) =>
+        item.cleanName.includes(t) ||
+        symUpper.toLowerCase().includes(t) ||
+        (t.length >= 5 &&
+          item.nameTokens.some(
+            (nt) =>
+              nt.length >= 5 &&
+              Math.abs(nt.length - t.length) <= 1 &&
+              nt[0] === t[0] &&
+              boundedLevenshtein(t, nt, 1) <= 1
+          ))
+    )
+  ) {
+    score = 480;
+  } else if (pq.qClean.length >= 3 && symUpper.includes(pq.qUpper)) {
+    score = 420;
+  }
+
+  if (score <= 0) return 0;
+  if (item.otc) score -= 240;
+  return score;
+}
+
+interface NordicBundleEntry {
+  n: string;
+  p: number | null;
+  c: number;
+  cur: string;
+  ter: number | null;
+  t: 'M' | 'F' | 'E';
+  ex: string;
+  isin?: string;
+}
+
+interface NordicBundleStore {
+  quotes: Record<string, NordicBundleEntry>;
+  byIsin: Record<string, string>;
+  entries: Array<[string, NordicBundleEntry]>;
+  indexed: IndexedInstrument[];
+  loadedAt: number;
+}
+
+let nordicBundleCache: NordicBundleStore | null = null;
+let globalDirCache: { items: IndexedInstrument[]; loadedAt: number } | null = null;
+
+function dirTypeCodeToQuoteType(code?: string): string {
+  if (code === 'M') return 'MUTUALFUND';
+  if (code === 'F') return 'ETF';
+  if (code === 'I') return 'INDEX';
+  if (code === 'C') return 'CRYPTOCURRENCY';
+  return 'EQUITY';
+}
+
+function buildIndexedInstrument(
+  symbol: string,
+  name: string,
+  exchange: string,
+  type: string,
+  isin?: string,
+  fee?: number,
+  currency?: string
+): IndexedInstrument {
+  const symUpper = symbol.toUpperCase();
+  const cleanName = cleanSearchText(name);
+  const coreName = getSearchCore(cleanName) || cleanName;
+  return {
+    symbol: symUpper,
+    name: name || symUpper,
+    exchange,
+    type,
+    isin: isin ? isin.toUpperCase() : undefined,
+    fee,
+    currency,
+    cleanName,
+    coreName,
+    compactCore: coreName.replace(/\s+/g, ''),
+    nameTokens: cleanName.split(' ').filter(Boolean),
+    otc: isOtcExchange(symUpper, exchange),
+  };
+}
+
+function getNordicBundle(): NordicBundleStore {
+  const now = Date.now();
+  if (nordicBundleCache && now - nordicBundleCache.loadedAt < 5 * 60 * 1000) {
+    return nordicBundleCache;
+  }
+  try {
+    const filePath = path.resolve(__dirname, 'public', 'market-snapshot', 'nordic-quotes.json');
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const quotes = (parsed?.quotes || {}) as Record<string, NordicBundleEntry>;
+      const byIsin = (parsed?.byIsin || {}) as Record<string, string>;
+      const entries = Object.entries(quotes);
+      const indexed = entries.map(([sym, e]) =>
+        buildIndexedInstrument(
+          sym,
+          e.n || sym,
+          e.ex || (e.t === 'M' ? 'Avanza / Nordnet SE' : e.t === 'E' ? 'Nordnet' : 'Nordic ETF'),
+          dirTypeCodeToQuoteType(e.t),
+          e.isin,
+          typeof e.ter === 'number' ? e.ter : undefined,
+          e.cur || undefined
+        )
+      );
+      nordicBundleCache = { quotes, byIsin, entries, indexed, loadedAt: now };
+      return nordicBundleCache;
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  nordicBundleCache = { quotes: {}, byIsin: {}, entries: [], indexed: [], loadedAt: now };
+  return nordicBundleCache;
+}
+
+function getGlobalDirectory(): IndexedInstrument[] {
+  const now = Date.now();
+  if (globalDirCache && now - globalDirCache.loadedAt < 5 * 60 * 1000) {
+    return globalDirCache.items;
+  }
+  try {
+    const dirPath = path.resolve(__dirname, 'public', 'market-snapshot', 'directory.json');
+    if (fs.existsSync(dirPath)) {
+      const parsed = JSON.parse(fs.readFileSync(dirPath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const items: IndexedInstrument[] = [];
+        for (let i = 0; i < parsed.length; i++) {
+          const row = parsed[i];
+          if (!Array.isArray(row) || !row[0]) continue;
+          const sym = String(row[0]).trim();
+          const name = String(row[1] || sym).trim();
+          const exchange = String(row[2] || '').trim();
+          const type = dirTypeCodeToQuoteType(typeof row[3] === 'string' ? row[3] : 'E');
+          const isin = typeof row[4] === 'string' && row[4].trim() ? row[4].trim() : undefined;
+          const fee = typeof row[5] === 'number' ? row[5] : undefined;
+          items.push(buildIndexedInstrument(sym, name, exchange, type, isin, fee));
+        }
+        globalDirCache = { items, loadedAt: now };
+        return items;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  globalDirCache = { items: [], loadedAt: now };
+  return [];
+}
+
+function resolveNordicTarget(rawSym: string): { canonicalSym: string; entry: NordicBundleEntry | null } {
+  const upper = rawSym.trim().toUpperCase();
+  const bundle = getNordicBundle();
+  if (bundle.quotes[upper]) {
+    return { canonicalSym: upper, entry: bundle.quotes[upper] };
+  }
+  const byIsinSym = bundle.byIsin[upper];
+  if (byIsinSym && bundle.quotes[byIsinSym]) {
+    return { canonicalSym: byIsinSym, entry: bundle.quotes[byIsinSym] };
+  }
+  return { canonicalSym: upper, entry: null };
+}
+
+function buildNordicQuoteResponse(sym: string, entry: NordicBundleEntry): MarketQuoteResponse | null {
+  if (typeof entry.p !== 'number' || !Number.isFinite(entry.p) || !(entry.p > 0)) return null;
+  const price = Number(entry.p.toFixed(4));
+  const chgPct = typeof entry.c === 'number' && Number.isFinite(entry.c) ? entry.c : 0;
+  const prevClose = chgPct !== -100 ? Number((price / (1 + chgPct / 100)).toFixed(4)) : price;
+  const change = Number((price - prevClose).toFixed(4));
+  return {
+    symbol: sym,
+    name: entry.n || sym,
+    currency: normalizeCurrency(entry.cur, sym),
+    exchange: entry.ex || 'Avanza / Nordnet SE',
+    price,
+    previousClose: prevClose,
+    open: price,
+    dayHigh: price,
+    dayLow: price,
+    volume: 0,
+    change,
+    changePercent: Number(chgPct.toFixed(3)),
+    marketTime: Date.now(),
+    marketState: 'CLOSED',
+    sparkline: [],
+  };
+}
+
+function searchLocalCatalog(query: string, limit = 12): Array<{
+  symbol: string;
+  name: string;
+  exchange: string;
+  type: string;
+  fee?: number;
+  isin?: string;
+  currency?: string;
+  score: number;
+}> {
+  const pq = parseSearchQuery(query);
+  if (!pq.qClean) return [];
+
+  const bundle = getNordicBundle();
+  const globalDir = getGlobalDirectory();
+  const bestBySym = new Map<
+    string,
+    {
+      symbol: string;
+      name: string;
+      exchange: string;
+      type: string;
+      fee?: number;
+      isin?: string;
+      currency?: string;
+      score: number;
+    }
+  >();
+
+  const consider = (item: IndexedInstrument) => {
+    const score = scoreIndexedInstrument(pq, item);
+    if (score <= 0) return;
+    const prev = bestBySym.get(item.symbol);
+    if (!prev || score > prev.score) {
+      bestBySym.set(item.symbol, {
+        symbol: item.symbol,
+        name: item.name,
+        exchange: item.exchange,
+        type: item.type,
+        fee: item.fee,
+        isin: item.isin,
+        currency: item.currency,
+        score,
+      });
+    }
+  };
+
+  for (let i = 0; i < bundle.indexed.length; i++) consider(bundle.indexed[i]);
+  for (let i = 0; i < globalDir.length; i++) consider(globalDir[i]);
+
+  return Array.from(bestBySym.values())
+    .sort((a, b) => b.score - a.score || a.name.length - b.name.length)
+    .slice(0, limit);
+}
+
 function sanitizeSymbol(raw: string): string | null {
   const trimmed = raw.trim().toUpperCase();
   const compact = trimmed.replace(/[\s.,-]+/g, '');
-  const mapped = SERVER_SYMBOL_ALIASES[trimmed] || SERVER_SYMBOL_ALIASES[compact] || trimmed;
+  const nordicIsinMapped = getNordicBundle().byIsin[trimmed];
+  const mapped =
+    SERVER_SYMBOL_ALIASES[trimmed] ||
+    SERVER_SYMBOL_ALIASES[compact] ||
+    nordicIsinMapped ||
+    trimmed;
   if (!SYMBOL_REGEX.test(mapped)) return null;
   return mapped;
 }
@@ -1190,20 +1580,37 @@ async function createServer() {
     const settled = await Promise.all(
       requested.map(async (reqSym) => {
         const mapped = sanitizeSymbol(reqSym);
+        const nordicInfo = resolveNordicTarget(mapped || reqSym);
         if (mapped) {
           const direct = await fetchYahooQuote(mapped, fresh);
-          if (direct) return direct;
-        }
-        // Fallback: resolve ISINs or bare international tickers via Yahoo Finance Search
-        const hit = await resolveYahooSearchSymbol(reqSym);
-        if (hit?.symbol) {
-          const resolvedQuote = await fetchYahooQuote(hit.symbol, fresh);
-          if (resolvedQuote) {
-            if (resolvedQuote.name === resolvedQuote.symbol && hit.name) {
-              resolvedQuote.name = hit.name;
+          if (direct) {
+            if (nordicInfo.entry?.n && direct.name === direct.symbol) {
+              direct.name = nordicInfo.entry.n;
             }
-            return resolvedQuote;
+            return direct;
           }
+        }
+        // Fallback: resolve ISINs, Mutual Funds by name, or bare international tickers via Yahoo Search
+        const searchTerms = nordicInfo.entry?.t === 'M' && nordicInfo.entry?.n
+          ? [nordicInfo.entry.n, reqSym]
+          : [reqSym];
+        for (const term of searchTerms) {
+          const hit = await resolveYahooSearchSymbol(term);
+          if (hit?.symbol) {
+            const resolvedQuote = await fetchYahooQuote(hit.symbol, fresh);
+            if (resolvedQuote) {
+              const displaySym = nordicInfo.entry?.t === 'M' ? reqSym : resolvedQuote.symbol;
+              return {
+                ...resolvedQuote,
+                symbol: displaySym,
+                name: nordicInfo.entry?.n || (resolvedQuote.name === resolvedQuote.symbol && hit.name ? hit.name : resolvedQuote.name),
+              };
+            }
+          }
+        }
+        // Final fallback: bundled Avanza/Nordnet mutual fund NAV or ETF snapshot quote
+        if (nordicInfo.entry) {
+          return buildNordicQuoteResponse(reqSym, nordicInfo.entry);
         }
         return null;
       })
@@ -1288,6 +1695,7 @@ async function createServer() {
     const settled = await Promise.all(
       requested.map(async (reqSym) => {
         let sym = sanitizeSymbol(reqSym);
+        const nordicInfo = resolveNordicTarget(sym || reqSym);
         let [quote, fund, chart, chart5y] = sym
           ? await Promise.all([
               fetchYahooQuote(sym, fresh),
@@ -1298,7 +1706,8 @@ async function createServer() {
           : [null, { ...EMPTY_FUNDAMENTALS }, null, null];
 
         if (!quote && !chart) {
-          const hit = await resolveYahooSearchSymbol(reqSym);
+          const searchTerm = nordicInfo.entry?.t === 'M' && nordicInfo.entry?.n ? nordicInfo.entry.n : reqSym;
+          const hit = await resolveYahooSearchSymbol(searchTerm);
           if (hit?.symbol && hit.symbol !== sym) {
             sym = hit.symbol;
             [quote, fund, chart, chart5y] = await Promise.all([
@@ -1307,6 +1716,14 @@ async function createServer() {
               fetchYahooChart(sym, '1y'),
               fetchYahooChart(sym, '5y'),
             ]);
+          }
+        }
+
+        if ((!sym || (!quote && !chart)) && nordicInfo.entry) {
+          const nq = buildNordicQuoteResponse(reqSym, nordicInfo.entry);
+          if (nq) {
+            sym = sym || reqSym;
+            quote = nq;
           }
         }
 
@@ -1516,27 +1933,36 @@ async function createServer() {
       }
     }
 
-    // Fallback: try Yahoo Search if caller passed a company name or unmapped symbol
-    try {
-      const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(rawParam)}&quotesCount=5&newsCount=0&enableFuzzyQuery=true`;
-      const sRes = await fetch(searchUrl, { headers: YAHOO_HEADERS });
-      if (sRes.ok) {
-        const sJson = (await sRes.json()) as any;
-        const quotes = Array.isArray(sJson?.quotes) ? sJson.quotes : [];
-        const hit = quotes.find(
-          (item: any) =>
-            item?.symbol && ['EQUITY', 'ETF', 'INDEX', 'MUTUALFUND', 'CRYPTOCURRENCY'].includes(item.quoteType)
-        );
-        if (hit?.symbol) {
-          const chart = await fetchYahooChart(String(hit.symbol).toUpperCase(), range);
-          if (chart) {
-            res.json(chart);
-            return;
+    // Fallback: resolve Nordic mutual funds via bundled fund name -> Yahoo Search, or general query search
+    const nordicInfo = resolveNordicTarget(symbol || rawParam);
+    const searchCandidates = nordicInfo.entry?.n
+      ? [nordicInfo.entry.n, rawParam]
+      : [rawParam];
+    for (const term of searchCandidates) {
+      try {
+        const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(term)}&quotesCount=5&newsCount=0&enableFuzzyQuery=true`;
+        const sRes = await fetch(searchUrl, { headers: YAHOO_HEADERS });
+        if (sRes.ok) {
+          const sJson = (await sRes.json()) as any;
+          const quotes = Array.isArray(sJson?.quotes) ? sJson.quotes : [];
+          const hit = quotes.find(
+            (item: any) =>
+              item?.symbol && ['EQUITY', 'ETF', 'INDEX', 'MUTUALFUND', 'CRYPTOCURRENCY'].includes(item.quoteType)
+          );
+          if (hit?.symbol) {
+            const chart = await fetchYahooChart(String(hit.symbol).toUpperCase(), range);
+            if (chart) {
+              if (nordicInfo.entry?.n) {
+                chart.name = nordicInfo.entry.n;
+              }
+              res.json(chart);
+              return;
+            }
           }
         }
+      } catch {
+        // ignore search error
       }
-    } catch {
-      // ignore search error
     }
 
     res.status(404).json({ error: `Unable to load market chart for ${symbol || rawParam}.` });
@@ -1633,6 +2059,10 @@ async function createServer() {
       return;
     }
 
+    const bundle = getNordicBundle();
+    const pq = parseSearchQuery(q);
+    const localHits = searchLocalCatalog(q, 12);
+
     try {
       const compactUpper = q.toUpperCase().replace(/[\s.,-]+/g, '');
       const aliasTarget = SERVER_SYMBOL_ALIASES[q.toUpperCase()] || SERVER_SYMBOL_ALIASES[compactUpper];
@@ -1647,7 +2077,7 @@ async function createServer() {
           const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(
             sq
           )}&quotesCount=10&newsCount=0&enableFuzzyQuery=${fuzzy}`;
-          const response = await fetch(url, { headers: YAHOO_HEADERS });
+          const response = await fetch(url, { headers: YAHOO_HEADERS, signal: AbortSignal.timeout(6000) });
           if (!response.ok) continue;
           const json = (await response.json()) as any;
           const candidateQuotes = (Array.isArray(json?.quotes) ? json.quotes : []).filter(
@@ -1663,31 +2093,147 @@ async function createServer() {
         if (rawQuotes.length > 0) break;
       }
 
-      const results = rawQuotes.slice(0, 8).map((item: any) => {
-        const sym = String(item.symbol);
-        const upperSym = sym.toUpperCase();
-        return {
-          symbol: sym,
-          name: String(
-            SERVER_CANONICAL_NAMES[upperSym] || item.longname || item.shortname || sym
-          ),
-          exchange: String(item.exchDisp || item.exchange || ''),
-          type: String(item.quoteType || 'EQUITY'),
-        };
-      });
+      const scoredMap = new Map<
+        string,
+        {
+          score: number;
+          item: {
+            symbol: string;
+            name: string;
+            exchange: string;
+            type: string;
+            fee?: number;
+            isin?: string;
+            currency?: string;
+          };
+        }
+      >();
 
-      if (aliasTarget && !results.some((r) => r.symbol.toUpperCase() === aliasTarget)) {
-        results.unshift({
+      const upsertScored = (
+        score: number,
+        item: {
+          symbol: string;
+          name: string;
+          exchange: string;
+          type: string;
+          fee?: number;
+          isin?: string;
+          currency?: string;
+        }
+      ) => {
+        const key = item.symbol.toUpperCase();
+        const prev = scoredMap.get(key);
+        if (!prev || score > prev.score) {
+          scoredMap.set(key, {
+            score,
+            item: prev
+              ? {
+                  ...prev.item,
+                  ...item,
+                  fee: item.fee ?? prev.item.fee,
+                  isin: item.isin ?? prev.item.isin,
+                  currency: item.currency ?? prev.item.currency,
+                }
+              : item,
+          });
+        }
+      };
+
+      if (aliasTarget) {
+        const nq = bundle.quotes[aliasTarget];
+        const aliasType =
+          aliasTarget.startsWith('GBSE.') || aliasTarget === 'XACTHDIV.ST' || nq?.t === 'F'
+            ? 'ETF'
+            : nq?.t === 'M'
+              ? 'MUTUALFUND'
+              : 'EQUITY';
+        upsertScored(1050, {
           symbol: aliasTarget,
-          name: SERVER_CANONICAL_NAMES[aliasTarget] || aliasTarget,
-          exchange: aliasTarget.endsWith('.MI') ? 'MIL' : aliasTarget.endsWith('.ST') ? 'STO' : '',
-          type: aliasTarget.startsWith('GBSE.') || aliasTarget === 'XACTHDIV.ST' ? 'ETF' : 'EQUITY',
+          name: SERVER_CANONICAL_NAMES[aliasTarget] || nq?.n || aliasTarget,
+          exchange:
+            nq?.ex ||
+            (aliasTarget.endsWith('.PA')
+              ? 'Euronext Paris'
+              : aliasTarget.endsWith('.L')
+                ? 'London SE'
+                : aliasTarget.endsWith('.MI')
+                  ? 'MIL'
+                  : aliasTarget.endsWith('.ST')
+                    ? 'STO'
+                    : ''),
+          type: aliasType,
+          fee: typeof nq?.ter === 'number' ? nq.ter : undefined,
+          isin: nq?.isin,
+          currency: nq?.cur,
         });
       }
 
-      res.json({ results: results.slice(0, 8) });
+      for (const local of localHits) {
+        upsertScored(local.score, {
+          symbol: local.symbol,
+          name: SERVER_CANONICAL_NAMES[local.symbol] || local.name,
+          exchange: local.exchange,
+          type: local.type,
+          fee: local.fee,
+          isin: local.isin,
+          currency: local.currency,
+        });
+      }
+
+      rawQuotes.slice(0, 10).forEach((item, idx) => {
+        const sym = String(item.symbol).toUpperCase();
+        const nq = bundle.quotes[sym];
+        const displayName = String(
+          SERVER_CANONICAL_NAMES[sym] || item.longname || item.shortname || nq?.n || sym
+        );
+        const exchangeDisp = String(item.exchDisp || item.exchange || nq?.ex || '');
+        const quoteType = String(item.quoteType || dirTypeCodeToQuoteType(nq?.t));
+        const indexed = buildIndexedInstrument(
+          sym,
+          displayName,
+          `${exchangeDisp} ${item.exchange || ''}`.trim(),
+          quoteType,
+          nq?.isin,
+          typeof nq?.ter === 'number' ? nq.ter : undefined,
+          nq?.cur
+        );
+        const matchedScore = scoreIndexedInstrument(pq, indexed);
+        // Only grant a live bonus when the Yahoo candidate actually matches our normalized query;
+        // otherwise keep Yahoo fuzzy guesses (e.g. ALAB for "Astra Zenca") at low fallback score.
+        const finalScore =
+          matchedScore > 0
+            ? matchedScore + (indexed.otc ? 0 : 25) - idx * 2
+            : Math.max(80, 180 - idx * 10 - (indexed.otc ? 120 : 0));
+
+        upsertScored(finalScore, {
+          symbol: sym,
+          name: displayName,
+          exchange: exchangeDisp,
+          type: quoteType,
+          fee: typeof nq?.ter === 'number' ? nq.ter : undefined,
+          isin: nq?.isin,
+          currency: nq?.cur,
+        });
+      });
+
+      const results = Array.from(scoredMap.values())
+        .sort((a, b) => b.score - a.score || a.item.name.length - b.item.name.length)
+        .slice(0, 12)
+        .map((x) => x.item);
+
+      res.json({ results });
     } catch {
-      res.json({ results: [] });
+      res.json({
+        results: localHits.slice(0, 12).map(({ symbol, name, exchange, type, fee, isin, currency }) => ({
+          symbol,
+          name,
+          exchange,
+          type,
+          fee,
+          isin,
+          currency,
+        })),
+      });
     }
   });
 
