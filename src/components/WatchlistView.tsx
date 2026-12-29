@@ -39,6 +39,8 @@ import {
   resolveAliasTicker,
   resolveCanonicalStockName,
 } from '../utils/stockNameResolver';
+import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
+import { ColumnOrderMenu } from './ColumnOrderMenu';
 import { StockTechnicalChart } from './StockTechnicalChart';
 
 interface WatchlistViewProps {
@@ -79,6 +81,39 @@ type SortKey =
   | 'debtToEbitda';
 
 type FilterTab = 'ALL' | WatchlistAssetType;
+
+type WatchlistColumnId =
+  | 'name'
+  | 'price'
+  | 'analystTargetPrice'
+  | 'userTargetPrice'
+  | 'sma50'
+  | 'sma200'
+  | 'rsi14'
+  | 'pe'
+  | 'customPe'
+  | 'netDebt'
+  | 'debtToEbitda'
+  | 'notes'
+  | 'actions';
+
+const WATCHLIST_COLUMNS: ReadonlyArray<ColumnDef & { id: WatchlistColumnId }> = [
+  { id: 'name', label: 'Instrument', align: 'left' },
+  { id: 'price', label: 'Live Price', align: 'right' },
+  { id: 'analystTargetPrice', label: 'Analyst Target', align: 'right' },
+  { id: 'userTargetPrice', label: 'User Target', align: 'right' },
+  { id: 'sma50', label: 'SMA50', align: 'right' },
+  { id: 'sma200', label: 'SMA200', align: 'right' },
+  { id: 'rsi14', label: 'RSI14', align: 'right' },
+  { id: 'pe', label: 'P/E', align: 'right' },
+  { id: 'customPe', label: 'Avg / Med P/E', align: 'right' },
+  { id: 'netDebt', label: 'Net Debt', align: 'right' },
+  { id: 'debtToEbitda', label: 'Debt/EBITDA', align: 'right' },
+  { id: 'notes', label: 'Remarks', align: 'left' },
+  { id: 'actions', label: 'Actions', align: 'right' },
+];
+
+const WATCHLIST_DEFAULT_ORDER: readonly WatchlistColumnId[] = WATCHLIST_COLUMNS.map((c) => c.id);
 
 const QUICK_SUGGESTIONS: Array<{
   ticker: string;
@@ -195,6 +230,17 @@ export function WatchlistView({
   const searchReqIdRef = useRef(0);
   const lastSearchQueryRef = useRef('');
   const prevSymbolsRef = useRef<Set<string>>(new Set());
+
+  const {
+    columnOrder,
+    draggedColId,
+    dragOverColId,
+    isCustomized: isColsCustomized,
+    reorderColumns,
+    moveColumn,
+    resetColumnOrder,
+    getHeaderDragProps,
+  } = useColumnOrder('meridian_col_order_watchlist_v1', WATCHLIST_DEFAULT_ORDER);
   const symbolsKey = useMemo(
     () =>
       Array.from(new Set(items.map((i) => i.ticker.trim().toUpperCase())))
@@ -844,15 +890,25 @@ export function WatchlistView({
             ))}
           </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={tableFilter}
-              onChange={(e) => setTableFilter(e.target.value)}
-              placeholder="Filter watchlist..."
-              className="w-48 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          <div className="flex flex-wrap items-center gap-2">
+            <ColumnOrderMenu
+              columns={WATCHLIST_COLUMNS}
+              columnOrder={columnOrder}
+              isCustomized={isColsCustomized}
+              onMoveColumn={moveColumn}
+              onReorderColumns={reorderColumns}
+              onReset={resetColumnOrder}
             />
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={tableFilter}
+                onChange={(e) => setTableFilter(e.target.value)}
+                placeholder="Filter watchlist..."
+                className="w-48 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
         </div>
 
@@ -889,63 +945,111 @@ export function WatchlistView({
             <table className="w-full border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="px-5 py-3 font-medium">
-                    <button type="button" onClick={() => handleSort('name')} className="hover:text-slate-900 dark:hover:text-white">
-                      Instrument {renderSortIcon('name')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
-                      Live Price {renderSortIcon('price')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('analystTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
-                      Analyst Target {renderSortIcon('analystTargetPrice')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
-                      User Target {renderSortIcon('userTargetPrice')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium">
-                    <button type="button" onClick={() => handleSort('sma50')} className="hover:text-slate-900 dark:hover:text-white">
-                      SMA50 {renderSortIcon('sma50')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium">
-                    <button type="button" onClick={() => handleSort('sma200')} className="hover:text-slate-900 dark:hover:text-white">
-                      SMA200 {renderSortIcon('sma200')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium">
-                    <button type="button" onClick={() => handleSort('rsi14')} className="hover:text-slate-900 dark:hover:text-white">
-                      RSI14 {renderSortIcon('rsi14')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium">
-                    <button type="button" onClick={() => handleSort('pe')} className="hover:text-slate-900 dark:hover:text-white">
-                      P/E {renderSortIcon('pe')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('customPe')} className="hover:text-slate-900 dark:hover:text-white">
-                      Avg / Med P/E {renderSortIcon('customPe')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
-                      Net Debt {renderSortIcon('netDebt')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-right font-medium whitespace-nowrap">
-                    <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
-                      Debt/EBITDA {renderSortIcon('debtToEbitda')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-3 text-left font-medium">Remarks</th>
-                  <th className="px-5 py-3 text-right font-medium">Actions</th>
+                  {columnOrder.map((rawColId, colIdx) => {
+                    const colId = rawColId as WatchlistColumnId;
+                    const pad =
+                      colIdx === 0
+                        ? 'pl-5 pr-3'
+                        : colIdx === columnOrder.length - 1
+                          ? 'pl-3 pr-5'
+                          : 'px-3';
+                    const isDragging = draggedColId === colId;
+                    const isDragOver = dragOverColId === colId && draggedColId !== colId;
+                    const dragClass = isDragging
+                      ? 'opacity-40'
+                      : isDragOver
+                        ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-l-blue-500'
+                        : '';
+
+                    const headerContent = (() => {
+                      switch (colId) {
+                        case 'name':
+                          return (
+                            <button type="button" onClick={() => handleSort('name')} className="hover:text-slate-900 dark:hover:text-white">
+                              Instrument {renderSortIcon('name')}
+                            </button>
+                          );
+                        case 'price':
+                          return (
+                            <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
+                              Live Price {renderSortIcon('price')}
+                            </button>
+                          );
+                        case 'analystTargetPrice':
+                          return (
+                            <button type="button" onClick={() => handleSort('analystTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                              Analyst Target {renderSortIcon('analystTargetPrice')}
+                            </button>
+                          );
+                        case 'userTargetPrice':
+                          return (
+                            <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                              User Target {renderSortIcon('userTargetPrice')}
+                            </button>
+                          );
+                        case 'sma50':
+                          return (
+                            <button type="button" onClick={() => handleSort('sma50')} className="hover:text-slate-900 dark:hover:text-white">
+                              SMA50 {renderSortIcon('sma50')}
+                            </button>
+                          );
+                        case 'sma200':
+                          return (
+                            <button type="button" onClick={() => handleSort('sma200')} className="hover:text-slate-900 dark:hover:text-white">
+                              SMA200 {renderSortIcon('sma200')}
+                            </button>
+                          );
+                        case 'rsi14':
+                          return (
+                            <button type="button" onClick={() => handleSort('rsi14')} className="hover:text-slate-900 dark:hover:text-white">
+                              RSI14 {renderSortIcon('rsi14')}
+                            </button>
+                          );
+                        case 'pe':
+                          return (
+                            <button type="button" onClick={() => handleSort('pe')} className="hover:text-slate-900 dark:hover:text-white">
+                              P/E {renderSortIcon('pe')}
+                            </button>
+                          );
+                        case 'customPe':
+                          return (
+                            <button type="button" onClick={() => handleSort('customPe')} className="hover:text-slate-900 dark:hover:text-white">
+                              Avg / Med P/E {renderSortIcon('customPe')}
+                            </button>
+                          );
+                        case 'netDebt':
+                          return (
+                            <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
+                              Net Debt {renderSortIcon('netDebt')}
+                            </button>
+                          );
+                        case 'debtToEbitda':
+                          return (
+                            <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
+                              Debt/EBITDA {renderSortIcon('debtToEbitda')}
+                            </button>
+                          );
+                        case 'notes':
+                          return 'Remarks';
+                        case 'actions':
+                          return 'Actions';
+                      }
+                    })();
+
+                    const alignClass =
+                      colId === 'name' || colId === 'notes' ? 'text-left' : 'text-right';
+
+                    return (
+                      <th
+                        key={colId}
+                        {...getHeaderDragProps(colId)}
+                        title="Drag column header to reorder"
+                        className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                      >
+                        {headerContent}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -1048,6 +1152,503 @@ export function WatchlistView({
                         expNotesStr !== (item.notes || ''))
                   );
 
+                  const renderCell = (colId: WatchlistColumnId, pad: string) => {
+                    switch (colId) {
+                      case 'name':
+                        return (
+                          <td key={colId} className={`${pad} py-3`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isExpanded) {
+                                  setExpandedTicker(null);
+                                  return;
+                                }
+                                const symTrades = trades.filter((t) => t.ticker.toUpperCase() === sym);
+                                if (symTrades.length > 0) {
+                                  const earliest = symTrades.map((t) => t.date).filter(Boolean).sort()[0];
+                                  if (earliest) {
+                                    const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
+                                    if (ageDays > 365) setChartRange('5y');
+                                    else if (ageDays > 180) setChartRange('1y');
+                                  }
+                                }
+                                setExpandedTicker(sym);
+                              }}
+                              className="flex items-center gap-2 text-left group"
+                            >
+                              <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                  {displayName}
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-400">
+                                  {sym} · {assetTypeLabel(item.assetType)} · {currency}
+                                </div>
+                              </div>
+                            </button>
+                          </td>
+                        );
+                      case 'price':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m ? (
+                              <>
+                                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                                  {formatCurrency(m.price, currency)}
+                                </div>
+                                <div
+                                  className={`text-[10px] ${
+                                    m.changePercent >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {formatPercent(m.changePercent)}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </td>
+                        );
+                      case 'analystTargetPrice':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`} title={analystTitle}>
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : analystTarget !== null ? (
+                              <>
+                                <div className="text-xs text-slate-800 dark:text-slate-200">
+                                  {formatCurrency(analystTarget, currency)}
+                                </div>
+                                {analystDiffPct !== null && (
+                                  <div
+                                    className={`text-[10px] ${
+                                      analystDiffPct >= 0
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {formatPercent(analystDiffPct)}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'userTargetPrice':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                            {isEditingUserTarget ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  autoFocus
+                                  value={cellDraft}
+                                  disabled={isSavingUserTarget}
+                                  onChange={(e) => setCellDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void saveInlineField(item.id, 'userTargetPrice', cellDraft);
+                                    } else if (e.key === 'Escape') {
+                                      cancelInlineEdit();
+                                    }
+                                  }}
+                                  placeholder="Target"
+                                  className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSavingUserTarget}
+                                  onClick={() => void saveInlineField(item.id, 'userTargetPrice', cellDraft)}
+                                  aria-label="Save user target price"
+                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingUserTarget}
+                                  onClick={cancelInlineEdit}
+                                  aria-label="Cancel edit"
+                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => startInlineEdit(item, 'userTargetPrice')}
+                                title={
+                                  hasUserTarget
+                                    ? `Your Target: ${formatCurrency(userTargetVal!, currency)} (click to edit)`
+                                    : 'Click to set your own target price'
+                                }
+                                className="group/cell ml-auto block text-right"
+                              >
+                                {hasUserTarget ? (
+                                  <>
+                                    <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
+                                      <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                      <span>{formatCurrency(userTargetVal!, currency)}</span>
+                                    </div>
+                                    {userTargetDiffPct !== null && (
+                                      <div
+                                        className={`text-[10px] ${
+                                          userTargetDiffPct >= 0
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }`}
+                                      >
+                                        {formatPercent(userTargetDiffPct)}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                    Set target
+                                    <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </td>
+                        );
+                      case 'sma50':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
+                              <span className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma50, currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'sma200':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
+                              <span className="text-xs text-slate-800 dark:text-slate-200">
+                                {formatCurrency(m.sma200, currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'rsi14':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
+                              <span
+                                className={`text-xs ${
+                                  m.rsi14 >= 70
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : m.rsi14 <= 30
+                                      ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {m.rsi14.toFixed(1)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'pe':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300`}
+                            title={peTitle}
+                          >
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.pe !== null && m?.pe !== undefined ? (
+                              m.pe.toFixed(2)
+                            ) : (
+                              <span className="text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'customPe':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums`}
+                            title={customPeTitle}
+                          >
+                            {isEditingCustomPe ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  min="0"
+                                  autoFocus
+                                  value={cellDraft}
+                                  disabled={isSavingCustomPe}
+                                  onChange={(e) => setCellDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void saveInlineField(item.id, 'customPe', cellDraft);
+                                    } else if (e.key === 'Escape') {
+                                      cancelInlineEdit();
+                                    }
+                                  }}
+                                  placeholder="P/E"
+                                  className="w-16 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSavingCustomPe}
+                                  onClick={() => void saveInlineField(item.id, 'customPe', cellDraft)}
+                                  aria-label="Save Avg/Med P/E"
+                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingCustomPe}
+                                  onClick={cancelInlineEdit}
+                                  aria-label="Cancel edit"
+                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => startInlineEdit(item, 'customPe')}
+                                className="group/cell ml-auto block text-right"
+                              >
+                                {hasCustomPe ? (
+                                  <>
+                                    <div
+                                      className={`inline-flex items-center gap-1 text-xs font-medium ${
+                                        m?.pe !== null &&
+                                        m?.pe !== undefined &&
+                                        m.pe > 0 &&
+                                        m.pe < customPeVal! * 0.9
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : m?.pe !== null &&
+                                              m?.pe !== undefined &&
+                                              m.pe > customPeVal! * 1.15
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : 'text-slate-900 dark:text-white'
+                                      }`}
+                                    >
+                                      <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                      <span>{customPeVal!.toFixed(1)}</span>
+                                    </div>
+                                    {histPeHint !== null && (
+                                      <div className="text-[10px] text-slate-400">
+                                        Mkt {histPeHint.toFixed(1)}
+                                      </div>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                      <span>Set P/E</span>
+                                      <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                                    </div>
+                                    {histPeHint !== null && (
+                                      <div className="text-[10px] text-slate-400">
+                                        Auto {histPeHint.toFixed(1)}
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </td>
+                        );
+                      case 'netDebt':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
+                            title={netDebtTitle}
+                          >
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.netDebt !== null && m?.netDebt !== undefined ? (
+                              <span
+                                className={
+                                  m.netDebt < 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }
+                              >
+                                {formatCompactMoney(m.netDebt, finCurrency)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'debtToEbitda':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
+                            title={debtEbitdaTitle}
+                          >
+                            {isLoadingRow ? (
+                              <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : m?.debtToEbitda !== null && m?.debtToEbitda !== undefined ? (
+                              <span
+                                className={
+                                  m.debtToEbitda >= 4.5
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : m.debtToEbitda >= 3
+                                      ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-700 dark:text-slate-300'
+                                }
+                              >
+                                {m.debtToEbitda.toFixed(2)}x
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'notes':
+                        return (
+                          <td key={colId} className={`${pad} py-3 max-w-[200px]`}>
+                            {isEditingNote ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={cellDraft}
+                                  disabled={isSavingNote}
+                                  onChange={(e) => setCellDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void saveInlineField(item.id, 'notes', cellDraft);
+                                    } else if (e.key === 'Escape') {
+                                      cancelInlineEdit();
+                                    }
+                                  }}
+                                  placeholder="Add remark..."
+                                  className="w-36 rounded border border-blue-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSavingNote}
+                                  onClick={() => void saveInlineField(item.id, 'notes', cellDraft)}
+                                  aria-label="Save remark"
+                                  title="Save remark"
+                                  className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingNote}
+                                  onClick={cancelInlineEdit}
+                                  aria-label="Cancel remark edit"
+                                  title="Cancel"
+                                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => startInlineEdit(item, 'notes')}
+                                title={item.notes || 'Click to add a remark'}
+                                className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                              >
+                                {item.notes ? (
+                                  <span className="truncate">{item.notes}</span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Add remark</span>
+                                )}
+                                <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/note:opacity-70" />
+                              </button>
+                            )}
+                          </td>
+                        );
+                      case 'actions':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right`}>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onInspectTicker(sym)}
+                                title={`Open ${sym} in Market Trends`}
+                                aria-label={`Open ${sym} chart`}
+                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"
+                              >
+                                <TrendingUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onCreateAlertForTicker(sym)}
+                                title={`Create price alert for ${sym}`}
+                                aria-label={`Alert ${sym}`}
+                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
+                              >
+                                <Bell className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onTradeTicker(sym, item.assetType)}
+                                title={`Log buy/sell for ${sym}`}
+                                aria-label={`Trade ${sym}`}
+                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (expandedTicker === sym) setExpandedTicker(null);
+                                  onRemoveItem(item.id);
+                                }}
+                                title={`Remove ${sym} from watchlist`}
+                                aria-label={`Remove ${sym}`}
+                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        );
+                    }
+                  };
+
                   return (
                     <Fragment key={item.id}>
                       <tr
@@ -1055,473 +1656,21 @@ export function WatchlistView({
                           isExpanded ? 'bg-slate-50/60 dark:bg-slate-900/50' : ''
                         }`}
                       >
-                        <td className="px-5 py-3">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isExpanded) {
-                                setExpandedTicker(null);
-                                return;
-                              }
-                              const symTrades = trades.filter((t) => t.ticker.toUpperCase() === sym);
-                              if (symTrades.length > 0) {
-                                const earliest = symTrades.map((t) => t.date).filter(Boolean).sort()[0];
-                                if (earliest) {
-                                  const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
-                                  if (ageDays > 365) setChartRange('5y');
-                                  else if (ageDays > 180) setChartRange('1y');
-                                }
-                              }
-                              setExpandedTicker(sym);
-                            }}
-                            className="flex items-center gap-2 text-left group"
-                          >
-                            <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
-                              {isExpanded ? (
-                                <ChevronUp className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              )}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
-                                {displayName}
-                              </div>
-                              <div className="font-mono text-[10px] text-slate-400">
-                                {sym} · {assetTypeLabel(item.assetType)} · {currency}
-                              </div>
-                            </div>
-                          </button>
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m ? (
-                            <>
-                              <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {formatCurrency(m.price, currency)}
-                              </div>
-                              <div
-                                className={`text-[10px] ${
-                                  m.changePercent >= 0
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }`}
-                              >
-                                {formatPercent(m.changePercent)}
-                              </div>
-                            </>
-                          ) : (
-                            <span className="text-xs text-slate-400">—</span>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums" title={analystTitle}>
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : analystTarget !== null ? (
-                            <>
-                              <div className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(analystTarget, currency)}
-                              </div>
-                              {analystDiffPct !== null && (
-                                <div
-                                  className={`text-[10px] ${
-                                    analystDiffPct >= 0
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {formatPercent(analystDiffPct)}
-                                </div>
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          {isEditingUserTarget ? (
-                            <div className="flex items-center justify-end gap-1">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                autoFocus
-                                value={cellDraft}
-                                disabled={isSavingUserTarget}
-                                onChange={(e) => setCellDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void saveInlineField(item.id, 'userTargetPrice', cellDraft);
-                                  } else if (e.key === 'Escape') {
-                                    cancelInlineEdit();
-                                  }
-                                }}
-                                placeholder="Target"
-                                className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                              />
-                              <button
-                                type="button"
-                                disabled={isSavingUserTarget}
-                                onClick={() => void saveInlineField(item.id, 'userTargetPrice', cellDraft)}
-                                aria-label="Save user target price"
-                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isSavingUserTarget}
-                                onClick={cancelInlineEdit}
-                                aria-label="Cancel edit"
-                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => startInlineEdit(item, 'userTargetPrice')}
-                              title={
-                                hasUserTarget
-                                  ? `Your Target: ${formatCurrency(userTargetVal!, currency)} (click to edit)`
-                                  : 'Click to set your own target price'
-                              }
-                              className="group/cell ml-auto block text-right"
-                            >
-                              {hasUserTarget ? (
-                                <>
-                                  <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
-                                    <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
-                                    <span>{formatCurrency(userTargetVal!, currency)}</span>
-                                  </div>
-                                  {userTargetDiffPct !== null && (
-                                    <div
-                                      className={`text-[10px] ${
-                                        userTargetDiffPct >= 0
-                                          ? 'text-emerald-600 dark:text-emerald-400'
-                                          : 'text-rose-600 dark:text-rose-400'
-                                      }`}
-                                    >
-                                      {formatPercent(userTargetDiffPct)}
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
-                                  Set target
-                                  <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
-                                </span>
-                              )}
-                            </button>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.sma50 !== null && m?.sma50 !== undefined ? (
-                            <span className="text-xs text-slate-800 dark:text-slate-200">
-                              {formatCurrency(m.sma50, currency)}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.sma200 !== null && m?.sma200 !== undefined ? (
-                            <span className="text-xs text-slate-800 dark:text-slate-200">
-                              {formatCurrency(m.sma200, currency)}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right font-mono tabular-nums">
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
-                            <span
-                              className={`text-xs ${
-                                m.rsi14 >= 70
-                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                  : m.rsi14 <= 30
-                                    ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                                    : 'text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {m.rsi14.toFixed(1)}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-3 py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300"
-                          title={peTitle}
-                        >
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.pe !== null && m?.pe !== undefined ? (
-                            m.pe.toFixed(2)
-                          ) : (
-                            <span className="text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-3 py-3 text-right font-mono tabular-nums"
-                          title={customPeTitle}
-                        >
-                          {isEditingCustomPe ? (
-                            <div className="flex items-center justify-end gap-1">
-                              <input
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                autoFocus
-                                value={cellDraft}
-                                disabled={isSavingCustomPe}
-                                onChange={(e) => setCellDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void saveInlineField(item.id, 'customPe', cellDraft);
-                                  } else if (e.key === 'Escape') {
-                                    cancelInlineEdit();
-                                  }
-                                }}
-                                placeholder="P/E"
-                                className="w-16 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                              />
-                              <button
-                                type="button"
-                                disabled={isSavingCustomPe}
-                                onClick={() => void saveInlineField(item.id, 'customPe', cellDraft)}
-                                aria-label="Save Avg/Med P/E"
-                                className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isSavingCustomPe}
-                                onClick={cancelInlineEdit}
-                                aria-label="Cancel edit"
-                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => startInlineEdit(item, 'customPe')}
-                              className="group/cell ml-auto block text-right"
-                            >
-                              {hasCustomPe ? (
-                                <>
-                                  <div
-                                    className={`inline-flex items-center gap-1 text-xs font-medium ${
-                                      m?.pe !== null &&
-                                      m?.pe !== undefined &&
-                                      m.pe > 0 &&
-                                      m.pe < customPeVal! * 0.9
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : m?.pe !== null &&
-                                            m?.pe !== undefined &&
-                                            m.pe > customPeVal! * 1.15
-                                          ? 'text-amber-600 dark:text-amber-400'
-                                          : 'text-slate-900 dark:text-white'
-                                    }`}
-                                  >
-                                    <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
-                                    <span>{customPeVal!.toFixed(1)}</span>
-                                  </div>
-                                  {histPeHint !== null && (
-                                    <div className="text-[10px] text-slate-400">
-                                      Mkt {histPeHint.toFixed(1)}
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <>
-                                  <div className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
-                                    <span>Set P/E</span>
-                                    <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
-                                  </div>
-                                  {histPeHint !== null && (
-                                    <div className="text-[10px] text-slate-400">
-                                      Auto {histPeHint.toFixed(1)}
-                                    </div>
-                                  )}
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-3 py-3 text-right font-mono text-xs tabular-nums"
-                          title={netDebtTitle}
-                        >
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.netDebt !== null && m?.netDebt !== undefined ? (
-                            <span
-                              className={
-                                m.netDebt < 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-slate-700 dark:text-slate-300'
-                              }
-                            >
-                              {formatCompactMoney(m.netDebt, finCurrency)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-3 py-3 text-right font-mono text-xs tabular-nums"
-                          title={debtEbitdaTitle}
-                        >
-                          {isLoadingRow ? (
-                            <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                          ) : m?.debtToEbitda !== null && m?.debtToEbitda !== undefined ? (
-                            <span
-                              className={
-                                m.debtToEbitda >= 4.5
-                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                  : m.debtToEbitda >= 3
-                                    ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                    : 'text-slate-700 dark:text-slate-300'
-                              }
-                            >
-                              {m.debtToEbitda.toFixed(2)}x
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">N/A</span>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 max-w-[200px]">
-                          {isEditingNote ? (
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={cellDraft}
-                                disabled={isSavingNote}
-                                onChange={(e) => setCellDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void saveInlineField(item.id, 'notes', cellDraft);
-                                  } else if (e.key === 'Escape') {
-                                    cancelInlineEdit();
-                                  }
-                                }}
-                                placeholder="Add remark..."
-                                className="w-36 rounded border border-blue-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                              />
-                              <button
-                                type="button"
-                                disabled={isSavingNote}
-                                onClick={() => void saveInlineField(item.id, 'notes', cellDraft)}
-                                aria-label="Save remark"
-                                title="Save remark"
-                                className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isSavingNote}
-                                onClick={cancelInlineEdit}
-                                aria-label="Cancel remark edit"
-                                title="Cancel"
-                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => startInlineEdit(item, 'notes')}
-                              title={item.notes || 'Click to add a remark'}
-                              className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-                            >
-                              {item.notes ? (
-                                <span className="truncate">{item.notes}</span>
-                              ) : (
-                                <span className="text-slate-400 italic">Add remark</span>
-                              )}
-                              <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/note:opacity-70" />
-                            </button>
-                          )}
-                        </td>
-
-                        <td className="px-5 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onInspectTicker(sym)}
-                              title={`Open ${sym} in Market Trends`}
-                              aria-label={`Open ${sym} chart`}
-                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"
-                            >
-                              <TrendingUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onCreateAlertForTicker(sym)}
-                              title={`Create price alert for ${sym}`}
-                              aria-label={`Alert ${sym}`}
-                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
-                            >
-                              <Bell className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onTradeTicker(sym, item.assetType)}
-                              title={`Log buy/sell for ${sym}`}
-                              aria-label={`Trade ${sym}`}
-                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (expandedTicker === sym) setExpandedTicker(null);
-                                onRemoveItem(item.id);
-                              }}
-                              title={`Remove ${sym} from watchlist`}
-                              aria-label={`Remove ${sym}`}
-                              className="rounded p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
+                        {columnOrder.map((rawColId, colIdx) => {
+                          const pad =
+                            colIdx === 0
+                              ? 'pl-5 pr-3'
+                              : colIdx === columnOrder.length - 1
+                                ? 'pl-3 pr-5'
+                                : 'px-3';
+                          return renderCell(rawColId as WatchlistColumnId, pad);
+                        })}
                       </tr>
 
                       {isExpanded && (
                         <tr>
                           <td
-                            colSpan={13}
+                            colSpan={columnOrder.length}
                             className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
                           >
                             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">

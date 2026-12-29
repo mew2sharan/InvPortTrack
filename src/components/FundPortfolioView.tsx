@@ -31,7 +31,34 @@ import {
   formatShares,
   formatSignedCurrency,
 } from '../utils/portfolioMath';
+import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
+import { ColumnOrderMenu } from './ColumnOrderMenu';
 import { StockTechnicalChart } from './StockTechnicalChart';
+
+type FundHoldingsColId =
+  | 'instrument'
+  | 'units'
+  | 'avgCost'
+  | 'price'
+  | 'marketValue'
+  | 'dayChange'
+  | 'totalReturn'
+  | 'expenseRatio'
+  | 'weight'
+  | 'actions';
+
+const FUND_HOLDINGS_DEFAULT_ORDER: readonly FundHoldingsColId[] = [
+  'instrument',
+  'units',
+  'avgCost',
+  'price',
+  'marketValue',
+  'dayChange',
+  'totalReturn',
+  'expenseRatio',
+  'weight',
+  'actions',
+];
 
 const ALLOCATION_COLORS = [
   '#2563eb',
@@ -101,6 +128,27 @@ export function FundPortfolioView({
   const [loadingChart, setLoadingChart] = useState(false);
   const [chartRefreshTick, setChartRefreshTick] = useState(0);
   const hasAutoSelectedRef = useRef(false);
+
+  const fundHoldingsColumns = useMemo<ReadonlyArray<ColumnDef & { id: FundHoldingsColId }>>(
+    () => [
+      { id: 'instrument', label: 'Symbol / Name', align: 'left' },
+      { id: 'units', label: isMutualFund ? 'Units' : 'Shares', align: 'right' },
+      { id: 'avgCost', label: 'Avg Cost', align: 'right' },
+      { id: 'price', label: isMutualFund ? 'NAV' : 'Price', align: 'right' },
+      { id: 'marketValue', label: 'Market Value', align: 'right' },
+      { id: 'dayChange', label: 'Day Chg', align: 'right' },
+      { id: 'totalReturn', label: 'Total Return', align: 'right' },
+      { id: 'expenseRatio', label: 'ER %', align: 'right' },
+      { id: 'weight', label: 'Weight', align: 'right' },
+      { id: 'actions', label: 'Actions', align: 'right' },
+    ],
+    [isMutualFund]
+  );
+
+  const colOrder = useColumnOrder(
+    isMutualFund ? 'meridian_col_order_holdings_mf_v1' : 'meridian_col_order_holdings_etf_v1',
+    FUND_HOLDINGS_DEFAULT_ORDER
+  );
 
   // Reset selected symbol when switching between Mutual Funds and ETFs views
   useEffect(() => {
@@ -583,102 +631,195 @@ export function FundPortfolioView({
                 {holdings.length} active position{holdings.length === 1 ? '' : 's'}
               </p>
             </div>
+            <ColumnOrderMenu
+              columns={fundHoldingsColumns}
+              columnOrder={colOrder.columnOrder}
+              isCustomized={colOrder.isCustomized}
+              onMoveColumn={colOrder.moveColumn}
+              onReorderColumns={colOrder.reorderColumns}
+              onReset={colOrder.resetColumnOrder}
+            />
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
                 <tr>
-                  <th className="px-5 py-3">Symbol / Name</th>
-                  <th className="px-4 py-3 text-right">{isMutualFund ? 'Units' : 'Shares'}</th>
-                  <th className="px-4 py-3 text-right">Avg Cost</th>
-                  <th className="px-4 py-3 text-right">{isMutualFund ? 'NAV' : 'Price'}</th>
-                  <th className="px-4 py-3 text-right">Market Value</th>
-                  <th className="px-4 py-3 text-right">Day Chg</th>
-                  <th className="px-4 py-3 text-right">Total Return</th>
-                  <th className="px-4 py-3 text-right">ER %</th>
-                  <th className="px-4 py-3 text-right">Weight</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
+                  {colOrder.columnOrder.map((rawColId, colIdx) => {
+                    const colId = rawColId as FundHoldingsColId;
+                    const pad =
+                      colIdx === 0
+                        ? 'pl-5 pr-4'
+                        : colIdx === colOrder.columnOrder.length - 1
+                          ? 'pl-4 pr-5'
+                          : 'px-4';
+                    const isDragging = colOrder.draggedColId === colId;
+                    const isDragOver =
+                      colOrder.dragOverColId === colId && colOrder.draggedColId !== colId;
+                    const dragClass = isDragging
+                      ? 'opacity-40'
+                      : isDragOver
+                        ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-l-blue-500'
+                        : '';
+                    const colMeta = fundHoldingsColumns.find((c) => c.id === colId);
+                    const alignClass = colId === 'instrument' ? 'text-left' : 'text-right';
+
+                    return (
+                      <th
+                        key={colId}
+                        {...colOrder.getHeaderDragProps(colId)}
+                        title="Drag column header to reorder"
+                        className={`${pad} py-3 ${alignClass} whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                      >
+                        {colMeta?.label || colId}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {holdings.map((h) => {
                   const retPos = h.totalReturn >= 0;
                   const dayPos = h.dayChange >= 0;
+
+                  const renderCell = (colId: FundHoldingsColId, pad: string) => {
+                    switch (colId) {
+                      case 'instrument':
+                        return (
+                          <td key={colId} className={`${pad} py-3`}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSymbol(h.ticker)}
+                              className="text-left"
+                            >
+                              <div className="font-mono font-semibold text-slate-900 hover:text-blue-600 dark:text-white dark:hover:text-blue-400">
+                                {h.ticker}
+                              </div>
+                              <div className="max-w-[220px] truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {h.name}
+                              </div>
+                            </button>
+                          </td>
+                        );
+                      case 'units':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300`}
+                          >
+                            {formatShares(h.units)}
+                          </td>
+                        );
+                      case 'avgCost':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap`}
+                          >
+                            {formatCurrency(h.avgCost, h.currency)}
+                          </td>
+                        );
+                      case 'price':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap`}
+                          >
+                            {formatCurrency(h.currentPrice, h.currency)}
+                          </td>
+                        );
+                      case 'marketValue':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white whitespace-nowrap`}
+                          >
+                            {formatCurrency(h.marketValue, h.currency)}
+                          </td>
+                        );
+                      case 'dayChange':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                              dayPos
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatPercent(h.dayChangePercent)}
+                          </td>
+                        );
+                      case 'totalReturn':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                              retPos
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            <div>{formatSignedCurrency(h.totalReturn, h.currency)}</div>
+                            <div className="text-[10px]">{formatPercent(h.totalReturnPercent)}</div>
+                          </td>
+                        );
+                      case 'expenseRatio':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400`}
+                          >
+                            {h.expenseRatio > 0 ? `${h.expenseRatio.toFixed(2)}%` : '—'}
+                          </td>
+                        );
+                      case 'weight':
+                        return (
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300`}
+                          >
+                            {h.weight.toFixed(1)}%
+                          </td>
+                        );
+                      case 'actions':
+                        return (
+                          <td key={colId} className={`${pad} py-3 text-right`}>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedSymbol(h.ticker)}
+                                className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200"
+                              >
+                                Chart
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onOpenNewTrade(h.ticker)}
+                                className="rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-blue-700"
+                              >
+                                Trade
+                              </button>
+                            </div>
+                          </td>
+                        );
+                    }
+                  };
+
                   return (
                     <tr
                       key={h.ticker}
                       className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-900/40"
                     >
-                      <td className="px-5 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSymbol(h.ticker)}
-                          className="text-left"
-                        >
-                          <div className="font-mono font-semibold text-slate-900 hover:text-blue-600 dark:text-white dark:hover:text-blue-400">
-                            {h.ticker}
-                          </div>
-                          <div className="max-w-[220px] truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {h.name}
-                          </div>
-                        </button>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {formatShares(h.units)}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {formatCurrency(h.avgCost, h.currency)}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatCurrency(h.currentPrice, h.currency)}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                        {formatCurrency(h.marketValue, h.currency)}
-                      </td>
-                      <td
-                        className={`px-4 py-3 text-right font-mono tabular-nums ${
-                          dayPos
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {formatPercent(h.dayChangePercent)}
-                      </td>
-                      <td
-                        className={`px-4 py-3 text-right font-mono tabular-nums ${
-                          retPos
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        <div>{formatSignedCurrency(h.totalReturn, h.currency)}</div>
-                        <div className="text-[10px]">{formatPercent(h.totalReturnPercent)}</div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                        {h.expenseRatio > 0 ? `${h.expenseRatio.toFixed(2)}%` : '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                        {h.weight.toFixed(1)}%
-                      </td>
-                      <td className="px-5 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedSymbol(h.ticker)}
-                            className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200"
-                          >
-                            Chart
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenNewTrade(h.ticker)}
-                            className="rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white transition-colors hover:bg-blue-700"
-                          >
-                            Trade
-                          </button>
-                        </div>
-                      </td>
+                      {colOrder.columnOrder.map((rawColId, colIdx) => {
+                        const pad =
+                          colIdx === 0
+                            ? 'pl-5 pr-4'
+                            : colIdx === colOrder.columnOrder.length - 1
+                              ? 'pl-4 pr-5'
+                              : 'px-4';
+                        return renderCell(rawColId as FundHoldingsColId, pad);
+                      })}
                     </tr>
                   );
                 })}
