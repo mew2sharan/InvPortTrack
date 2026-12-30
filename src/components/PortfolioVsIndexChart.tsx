@@ -34,6 +34,31 @@ function cacheKey(range: ChartRange, symbol: string): string {
   return `${range}::${symbol.trim().toUpperCase()}`;
 }
 
+function formatComparisonAxisTick(iso: string, range: ChartRange): string {
+  if (!iso || typeof iso !== 'string') return '';
+  const ts = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(ts)) return iso;
+  return new Date(ts).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(range === '1y' || range === '5y' ? { year: '2-digit' } : {}),
+    timeZone: 'UTC',
+  });
+}
+
+function formatComparisonTooltipDate(iso: string): string {
+  if (!iso || typeof iso !== 'string') return '';
+  const ts = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(ts)) return iso;
+  const formatted = new Date(ts).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `${formatted} (${iso})`;
+}
+
 interface PortfolioVsIndexChartProps {
   holdings: Holding[];
   darkMode: boolean;
@@ -439,7 +464,8 @@ export function PortfolioVsIndexChart({
             <LineChart data={series} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
               <XAxis
-                dataKey="date"
+                dataKey="isoDate"
+                tickFormatter={(iso: string) => formatComparisonAxisTick(iso, range)}
                 tick={{ fill: axisColor, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                 tickLine={false}
                 axisLine={false}
@@ -465,6 +491,7 @@ export function PortfolioVsIndexChart({
                   fontFamily: 'IBM Plex Mono',
                   color: darkMode ? '#f1f5f9' : '#0f172a',
                 }}
+                labelFormatter={(iso: any) => formatComparisonTooltipDate(String(iso))}
                 formatter={(val: any, name: any) => {
                   const key = String(name);
                   return [

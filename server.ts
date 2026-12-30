@@ -589,10 +589,12 @@ function formatChartDate(unixSec: number, range: string): string {
       hour12: false,
     });
   }
-  if (range === '5y') {
-    return d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
-  }
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(range === '1y' || range === '5y' ? { year: '2-digit' } : {}),
+    timeZone: 'UTC',
+  });
 }
 
 function computeTechnicalIndicators(closes: number[]): {

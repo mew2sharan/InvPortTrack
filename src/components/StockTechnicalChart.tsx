@@ -54,9 +54,22 @@ function formatIsoAxisTick(iso: string, range: ChartRange): string {
   return new Date(ts).toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
-    ...(range === '5y' ? { year: '2-digit' } : {}),
+    ...(range === '1y' || range === '5y' ? { year: '2-digit' } : {}),
     timeZone: 'UTC',
   });
+}
+
+function formatIsoTooltipDate(iso: string): string {
+  if (!iso || typeof iso !== 'string') return '';
+  const ts = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(ts)) return iso;
+  const formatted = new Date(ts).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `${formatted} (${iso})`;
 }
 
 interface EnrichedChartRow {
@@ -512,7 +525,7 @@ export function StockTechnicalChart({
                 return (
                   <div className="min-w-[210px] rounded-md border border-slate-200 bg-white p-3 font-mono text-xs shadow-lg dark:border-slate-700 dark:bg-slate-950">
                     <div className="flex items-center justify-between gap-4 border-b border-slate-200 pb-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                      <span>{row.date}</span>
+                      <span>{formatIsoAxisTick(row.isoDate, chartData.range) || row.date}</span>
                       <span>{row.isoDate}</span>
                     </div>
                     <div className="mt-2 space-y-1 tabular-nums">
@@ -699,6 +712,7 @@ export function StockTechnicalChart({
                     fontFamily: 'IBM Plex Mono',
                     color: darkMode ? '#f1f5f9' : '#0f172a',
                   }}
+                  labelFormatter={(iso: any) => formatIsoTooltipDate(String(iso))}
                   formatter={(val: any) => [
                     typeof val === 'number' ? val.toFixed(2) : '—',
                     'RSI (14)',
@@ -758,6 +772,7 @@ export function StockTechnicalChart({
                     fontFamily: 'IBM Plex Mono',
                     color: darkMode ? '#f1f5f9' : '#0f172a',
                   }}
+                  labelFormatter={(iso: any) => formatIsoTooltipDate(String(iso))}
                   formatter={(val: any, name: any) => [
                     typeof val === 'number' ? val.toFixed(2) : '—',
                     String(name) === 'macd' ? 'MACD' : String(name) === 'macdSignal' ? 'Signal' : 'Histogram',
@@ -825,6 +840,7 @@ export function StockTechnicalChart({
                     fontFamily: 'IBM Plex Mono',
                     color: darkMode ? '#f1f5f9' : '#0f172a',
                   }}
+                  labelFormatter={(iso: any) => formatIsoTooltipDate(String(iso))}
                   formatter={(val: any) => [formatCompactVolume(Number(val)), 'Volume']}
                 />
                 <Bar

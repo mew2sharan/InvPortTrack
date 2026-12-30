@@ -1143,18 +1143,22 @@ function buildChartFromRawRows(
   };
 }
 
+function formatDailyChartDate(tsMs: number, range: ChartRange): string {
+  return new Date(tsMs).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(range === '1y' || range === '5y' ? { year: '2-digit' } : {}),
+    timeZone: 'UTC',
+  });
+}
+
 function buildChartFromSnapshotFile(file: SnapshotChartFile, range: ChartRange): MarketChartData {
   const allRaw = file.rows.map(([isoDate, open, high, low, close, volume]) => {
     const tsMs = Date.parse(`${isoDate}T00:00:00Z`);
-    const date = new Date(tsMs).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      ...(range === '5y' ? { year: '2-digit' } : {}),
-    });
     return {
       timestamp: tsMs,
       isoDate,
-      date,
+      date: formatDailyChartDate(tsMs, range),
       open,
       high,
       low,
@@ -1176,7 +1180,33 @@ function buildChartFromSnapshotFile(file: SnapshotChartFile, range: ChartRange):
   );
 }
 
-function parseYahooChartJson(json: any, symbol: string, range: ChartRange): MarketChartData | null {
+interface DirectDailyRowsCacheEntry {
+  meta: {
+    symbol: string;
+    name: string;
+    currency: string;
+    exchange: string;
+    price: number;
+    marketState?: string;
+  };
+  allRaw: Array<{
+    timestamp: number;
+    isoDate: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }>;
+  expiresAt: number;
+}
+
+const directDailyRowsCache = new Map<string, DirectDailyRowsCacheEntry>();
+
+function parseYahooDailyPayload(
+  json: any,
+  symbol: string
+): Omit<DirectDailyRowsCacheEntry, 'expiresAt'> | null {
   const result = json?.chart?.result?.[0];
   if (!result || !result.meta) return null;
 
@@ -1191,16 +1221,7 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
   const lows: Array<number | null> = quoteObj.low || [];
   const volumes: Array<number | null> = quoteObj.volume || [];
 
-  const allRaw: Array<{
-    timestamp: number;
-    isoDate: string;
-    date: string;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-  }> = [];
+  const allRaw: DirectDailyRowsCacheEntry['allRaw'] = [];
 
   for (let i = 0; i < timestamps.length; i++) {
     const c = closes[i];
@@ -1212,16 +1233,10 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
     const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]!) ? volumes[i]! : 0;
     const tsMs = timestamps[i] * 1000;
     const isoDate = new Date(tsMs).toISOString().slice(0, 10);
-    const date = new Date(tsMs).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      ...(range === '5y' ? { year: '2-digit' } : {}),
-    });
 
     allRaw.push({
       timestamp: tsMs,
       isoDate,
-      date,
       open: Number(o.toFixed(4)),
       high: Number(h.toFixed(4)),
       low: Number(l.toFixed(4)),
@@ -1237,8 +1252,8 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
       ? Number((meta.regularMarketPrice * scale).toFixed(4))
       : allRaw[allRaw.length - 1].close;
 
-  return buildChartFromRawRows(
-    {
+  return {
+    meta: {
       symbol: meta.symbol || symbol,
       name: meta.longName || meta.shortName || symbol,
       currency: normalizeCurrency(meta.currency, meta.symbol || symbol),
@@ -1247,28 +1262,53 @@ function parseYahooChartJson(json: any, symbol: string, range: ChartRange): Mark
       marketState: meta.marketState,
     },
     allRaw,
-    range
-  );
+  };
 }
 
-async function fetchRealYahooChartDirect(symbol: string, range: ChartRange): Promise<MarketChartData | null> {
-  const fetchRange = range === '5y' ? '5y' : '2y';
-  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${fetchRange}&interval=1d&includePrePost=false`;
+async function fetchRealYahooChartDirect(
+  symbol: string,
+  range: ChartRange,
+  forceRefresh = false
+): Promise<MarketChartData | null> {
+  const key = symbol.trim().toUpperCase();
+  const now = Date.now();
+  const cached = !forceRefresh ? directDailyRowsCache.get(key) : undefined;
+  let parsed: Omit<DirectDailyRowsCacheEntry, 'expiresAt'> | null =
+    cached && cached.expiresAt > now ? cached : null;
 
-  try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(yahooUrl, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    window.clearTimeout(timer);
-    if (!res.ok) return null;
-    const json = await res.json();
-    return parseYahooChartJson(json, symbol, range);
-  } catch {
-    return null;
+  if (!parsed) {
+    // Always fetch 5y at 1d (day resolution) so 1M, 3M, 6M, 1Y, and 5Y slice cleanly from daily bars
+    const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5y&interval=1d&includePrePost=false`;
+
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(yahooUrl, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = await res.json();
+      parsed = parseYahooDailyPayload(json, symbol);
+      if (!parsed) return null;
+      directDailyRowsCache.set(key, {
+        ...parsed,
+        expiresAt: now + CHART_CACHE_TTL_MS,
+      });
+    } catch {
+      return null;
+    }
   }
+
+  return buildChartFromRawRows(
+    parsed.meta,
+    parsed.allRaw.map((row) => ({
+      ...row,
+      date: formatDailyChartDate(Date.parse(`${row.isoDate}T00:00:00Z`), range),
+    })),
+    range
+  );
 }
 
 async function fetchChartByResolvedSymbol(
@@ -1302,7 +1342,7 @@ async function fetchChartByResolvedSymbol(
   }
 
   // 3. Direct Yahoo Finance fallback (for custom tickers not yet in snapshot)
-  const directReal = await fetchRealYahooChartDirect(sym, range);
+  const directReal = await fetchRealYahooChartDirect(sym, range, forceRefresh);
   if (directReal && directReal.points.length > 0) {
     return directReal;
   }
