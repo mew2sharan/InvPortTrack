@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bell,
+  Briefcase,
   Check,
   ChevronDown,
   ChevronRight,
@@ -289,6 +290,18 @@ export function WatchlistView({
   const lastSearchQueryRef = useRef('');
   const prevSymbolsRef = useRef<Set<string>>(new Set());
   const [directoryReadyTick, setDirectoryReadyTick] = useState(0);
+
+  const heldTickersSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const h of holdings) {
+      const upper = h.ticker?.trim().toUpperCase();
+      if (!upper) continue;
+      set.add(upper);
+      const alias = resolveAliasTicker(upper);
+      if (alias) set.add(alias.toUpperCase());
+    }
+    return set;
+  }, [holdings]);
 
   useEffect(() => {
     let active = true;
@@ -1132,6 +1145,10 @@ export function WatchlistView({
               ? WATCHLIST_SECTOR_OPTIONS
               : [sector, ...WATCHLIST_SECTOR_OPTIONS];
 
+            const isHeld =
+              heldTickersSet.has(sym) ||
+              heldTickersSet.has((resolveAliasTicker(sym) || '').toUpperCase());
+
             const renderCell = (colId: WatchlistColumnId, pad: string) => {
               switch (colId) {
                 case 'name':
@@ -1165,8 +1182,19 @@ export function WatchlistView({
                           )}
                         </span>
                         <div className="min-w-0">
-                          <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
-                            {displayName}
+                          <div className="flex items-center gap-1.5">
+                            <span className="max-w-[180px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                              {displayName}
+                            </span>
+                            {isHeld && (
+                              <span
+                                title="Already in your Holdings"
+                                aria-label="Already in your Holdings"
+                                className="inline-flex shrink-0 items-center text-blue-600 dark:text-blue-400"
+                              >
+                                <Briefcase className="h-3.5 w-3.5" />
+                              </span>
+                            )}
                           </div>
                           <div className="font-mono text-[10px] text-slate-400">
                             {sym} · {assetTypeLabel(item.assetType)} · {currency}
