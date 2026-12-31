@@ -33,6 +33,7 @@ import {
 } from '../utils/portfolioMath';
 import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
 import { ColumnOrderMenu } from './ColumnOrderMenu';
+import { HorizontalScrollTable } from './HorizontalScrollTable';
 import { StockTechnicalChart } from './StockTechnicalChart';
 
 type FundHoldingsColId =
@@ -621,7 +622,7 @@ export function FundPortfolioView({
 
       {/* Holdings Table */}
       {holdings.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
           <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
             <div>
               <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
@@ -641,7 +642,7 @@ export function FundPortfolioView({
             />
           </div>
 
-          <div className="overflow-x-auto">
+          <HorizontalScrollTable>
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
                 <tr>
@@ -825,13 +826,13 @@ export function FundPortfolioView({
                 })}
               </tbody>
             </table>
-          </div>
+          </HorizontalScrollTable>
         </div>
       )}
 
       {/* Transaction Ledger */}
       {records.length > 0 && (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
           <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
             <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
               {singular} Transaction Ledger
@@ -842,7 +843,7 @@ export function FundPortfolioView({
             </p>
           </div>
 
-          <div className="overflow-x-auto">
+          <HorizontalScrollTable>
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
                 <tr>
@@ -924,7 +925,7 @@ export function FundPortfolioView({
                 ))}
               </tbody>
             </table>
-          </div>
+          </HorizontalScrollTable>
         </div>
       )}
     </div>

@@ -38,6 +38,7 @@ import {
 import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
 import { ColumnOrderMenu } from './ColumnOrderMenu';
 import { FundPortfolioView } from './FundPortfolioView';
+import { HorizontalScrollTable } from './HorizontalScrollTable';
 
 type HoldingsTab = 'all' | 'stocks' | 'mutual_funds' | 'etfs';
 type SortKey =
@@ -919,7 +920,7 @@ export function HoldingsView({
                 )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <HorizontalScrollTable>
                 <table className="w-full border-collapse text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
@@ -1083,12 +1084,17 @@ export function HoldingsView({
                           }
                         })();
 
+                        const isStickyInstrument = colIdx === 0 && colId === 'instrument';
+                        const stickyThClass = isStickyInstrument
+                          ? 'sticky left-0 z-20 bg-white dark:bg-[#09090b] border-r border-slate-100 dark:border-slate-800/80'
+                          : '';
+
                         return (
                           <th
                             key={colId}
                             {...allCols.getHeaderDragProps(colId)}
                             title="Drag column header to reorder"
-                            className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                            className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${stickyThClass} ${dragClass}`}
                           >
                             {headerContent}
                           </th>
@@ -1188,11 +1194,22 @@ export function HoldingsView({
                       const isEditingTarget = editingTargetKey === targetCellKey;
                       const isSavingTarget = savingTargetKey === targetCellKey;
 
-                      const renderUnifiedCell = (colId: AllHoldingsColId, pad: string) => {
+                      const renderUnifiedCell = (
+                        colId: AllHoldingsColId,
+                        pad: string,
+                        isFirstCol: boolean
+                      ) => {
                         switch (colId) {
                           case 'instrument':
                             return (
-                              <td key={colId} className={`${pad} py-3.5`}>
+                              <td
+                                key={colId}
+                                className={`${pad} py-3.5 ${
+                                  isFirstCol
+                                    ? 'sticky left-0 z-10 bg-white dark:bg-[#09090b] group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-r border-slate-100 dark:border-slate-800/80 transition-colors'
+                                    : ''
+                                }`}
+                              >
                                 <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
                                   {row.ticker}
                                 </div>
@@ -1546,7 +1563,7 @@ export function HoldingsView({
                         <tr
                           key={row.id}
                           onClick={() => onInspectTicker(row.ticker)}
-                          className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                          className="group cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
                         >
                           {allCols.columnOrder.map((rawColId, colIdx) => {
                             const pad =
@@ -1555,14 +1572,18 @@ export function HoldingsView({
                                 : colIdx === allCols.columnOrder.length - 1
                                   ? 'pl-3 pr-5'
                                   : 'px-3';
-                            return renderUnifiedCell(rawColId as AllHoldingsColId, pad);
+                            return renderUnifiedCell(
+                              rawColId as AllHoldingsColId,
+                              pad,
+                              colIdx === 0
+                            );
                           })}
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-              </div>
+              </HorizontalScrollTable>
             )}
           </section>
         </div>
@@ -1646,7 +1667,7 @@ export function HoldingsView({
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <HorizontalScrollTable>
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
@@ -1803,12 +1824,17 @@ export function HoldingsView({
                         }
                       })();
 
+                      const isStickyInstrument = colIdx === 0 && colId === 'instrument';
+                      const stickyThClass = isStickyInstrument
+                        ? 'sticky left-0 z-20 bg-white dark:bg-[#09090b] border-r border-slate-100 dark:border-slate-800/80'
+                        : '';
+
                       return (
                         <th
                           key={colId}
                           {...stockCols.getHeaderDragProps(colId)}
                           title="Drag column header to reorder"
-                          className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                          className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${stickyThClass} ${dragClass}`}
                         >
                           {headerContent}
                         </th>
@@ -1908,11 +1934,22 @@ export function HoldingsView({
                     const isEditingTarget = editingTargetKey === targetCellKey;
                     const isSavingTarget = savingTargetKey === targetCellKey;
 
-                    const renderStockCell = (colId: StockHoldingsColId, pad: string) => {
+                    const renderStockCell = (
+                      colId: StockHoldingsColId,
+                      pad: string,
+                      isFirstCol: boolean
+                    ) => {
                       switch (colId) {
                         case 'instrument':
                           return (
-                            <td key={colId} className={`${pad} py-3.5`}>
+                            <td
+                              key={colId}
+                              className={`${pad} py-3.5 ${
+                                isFirstCol
+                                  ? 'sticky left-0 z-10 bg-white dark:bg-[#09090b] group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-r border-slate-100 dark:border-slate-800/80 transition-colors'
+                                  : ''
+                              }`}
+                            >
                               <div className="flex items-center gap-1.5 font-mono text-xs">
                                 <span className="font-semibold text-slate-900 dark:text-white">
                                   {h.ticker}
@@ -2243,7 +2280,7 @@ export function HoldingsView({
                       <tr
                         key={h.ticker}
                         onClick={() => onInspectTicker(h.ticker)}
-                        className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                        className="group cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       >
                         {stockCols.columnOrder.map((rawColId, colIdx) => {
                           const pad =
@@ -2252,14 +2289,18 @@ export function HoldingsView({
                               : colIdx === stockCols.columnOrder.length - 1
                                 ? 'pl-3 pr-5'
                                 : 'px-3';
-                          return renderStockCell(rawColId as StockHoldingsColId, pad);
+                          return renderStockCell(
+                            rawColId as StockHoldingsColId,
+                            pad,
+                            colIdx === 0
+                          );
                         })}
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
-            </div>
+            </HorizontalScrollTable>
           )}
         </section>
       )}
