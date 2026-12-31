@@ -1738,6 +1738,9 @@ async function createServer() {
       requested.map(async (reqSym) => {
         let sym = sanitizeSymbol(reqSym);
         const nordicInfo = resolveNordicTarget(sym || reqSym);
+        if (nordicInfo.canonicalSym && nordicInfo.canonicalSym !== sym && /^[A-Z]{2}[A-Z0-9]{10}$/.test(reqSym)) {
+          sym = nordicInfo.canonicalSym;
+        }
         let [quote, fund, chart, chart5y] = sym
           ? await Promise.all([
               fetchYahooQuote(sym, fresh),
@@ -1748,7 +1751,10 @@ async function createServer() {
           : [null, { ...EMPTY_FUNDAMENTALS }, null, null];
 
         if (!quote && !chart) {
-          const searchTerm = nordicInfo.entry?.t === 'M' && nordicInfo.entry?.n ? nordicInfo.entry.n : reqSym;
+          const searchTerm =
+            (nordicInfo.entry?.t === 'M' || nordicInfo.entry?.t === 'F') && nordicInfo.entry?.n
+              ? nordicInfo.entry.n
+              : reqSym;
           const hit = await resolveYahooSearchSymbol(searchTerm);
           if (hit?.symbol && hit.symbol !== sym) {
             sym = hit.symbol;

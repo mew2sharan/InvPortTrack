@@ -13,6 +13,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  PieChart,
   Plus,
   RefreshCw,
   Sun,
@@ -103,6 +104,7 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { SheetSelectorView } from './components/SheetSelectorView';
 import { OverviewSection } from './components/OverviewSection';
 import { HoldingsView } from './components/HoldingsView';
+import { HoldingsAnalysisView } from './components/HoldingsAnalysisView';
 import { WatchlistView } from './components/WatchlistView';
 import { MarketTrendsView } from './components/MarketTrendsView';
 import { TransactionsView } from './components/TransactionsView';
@@ -126,6 +128,7 @@ const STORAGE_HOLDING_TARGETS_KEY = 'meridian_holding_user_targets_v1';
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'holdings', label: 'Holdings', icon: Briefcase },
+  { id: 'analysis', label: 'Holdings Analysis', icon: PieChart },
   { id: 'watchlist', label: 'Watchlist', icon: Eye },
   { id: 'trends', label: 'Market Trends', icon: TrendingUp },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
@@ -2467,6 +2470,29 @@ export default function App() {
               onDeleteFundRecord={handleRequestDeleteFundRecord}
               userTargets={holdingUserTargets}
               onUpdateUserTarget={handleUpdateHoldingUserTarget}
+            />
+          )}
+
+          {activeNav === 'analysis' && (
+            <HoldingsAnalysisView
+              summary={combinedSummary}
+              holdings={holdings}
+              etfHoldings={etfHoldings}
+              mutualFundHoldings={mutualFundHoldings}
+              fxRatesToSek={fxRatesToSek}
+              loadingSheet={loadingSheet}
+              darkMode={darkMode}
+              onNavigate={setActiveNav}
+              onInspectTicker={(sym) => {
+                const resolvedSym =
+                  resolveAliasTicker(sym) ||
+                  resolveTickerFromName(sym, { quotes, existingTrades: trades }) ||
+                  sym;
+                setSelectedTrendSymbol(resolvedSym);
+                setInspectToken((n) => n + 1);
+                setActiveNav('trends');
+              }}
+              onOpenNewTrade={handleOpenNewTrade}
             />
           )}
 

@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   FileSpreadsheet,
@@ -21,8 +27,9 @@ import {
   MarketChartData,
   MarketQuote,
   Trade,
+  WatchlistMetrics,
 } from '../types/portfolio';
-import { fetchMarketChart } from '../services/marketApi';
+import { fetchMarketChart, fetchWatchlistMetrics } from '../services/marketApi';
 import { getDefaultFundTabName } from '../services/googleSheets';
 import { getPresetsForCategory } from '../utils/fundMath';
 import {
@@ -30,6 +37,7 @@ import {
   formatPercent,
   formatShares,
   formatSignedCurrency,
+  getRsi14HighlightClass,
 } from '../utils/portfolioMath';
 import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
 import { ColumnOrderMenu } from './ColumnOrderMenu';
@@ -44,11 +52,14 @@ type FundHoldingsColId =
   | 'marketValue'
   | 'dayChange'
   | 'totalReturn'
+  | 'sma50'
+  | 'sma200'
+  | 'rsi14'
   | 'expenseRatio'
   | 'weight'
   | 'actions';
 
-const FUND_HOLDINGS_DEFAULT_ORDER: readonly FundHoldingsColId[] = [
+const FUND_MF_HOLDINGS_DEFAULT_ORDER: readonly FundHoldingsColId[] = [
   'instrument',
   'units',
   'avgCost',
@@ -56,6 +67,22 @@ const FUND_HOLDINGS_DEFAULT_ORDER: readonly FundHoldingsColId[] = [
   'marketValue',
   'dayChange',
   'totalReturn',
+  'expenseRatio',
+  'weight',
+  'actions',
+];
+
+const FUND_ETF_HOLDINGS_DEFAULT_ORDER: readonly FundHoldingsColId[] = [
+  'instrument',
+  'units',
+  'avgCost',
+  'price',
+  'marketValue',
+  'dayChange',
+  'totalReturn',
+  'sma50',
+  'sma200',
+  'rsi14',
   'expenseRatio',
   'weight',
   'actions',
@@ -130,6 +157,61 @@ export function FundPortfolioView({
   const [chartRefreshTick, setChartRefreshTick] = useState(0);
   const hasAutoSelectedRef = useRef(false);
 
+  const [metricsMap, setMetricsMap] = useState<Record<string, WatchlistMetrics>>({});
+  const [loadingMetrics, setLoadingMetrics] = useState(false);
+  const metricsReqIdRef = useRef(0);
+  const prevEtfSymbolsRef = useRef<Set<string>>(new Set());
+
+  const etfSymbolsKey = useMemo(
+    () =>
+      isMutualFund
+        ? ''
+        : Array.from(
+            new Set(
+              holdings
+                .map((h) => h.ticker.trim().toUpperCase())
+                .filter(Boolean)
+            )
+          )
+            .sort()
+            .join(','),
+    [isMutualFund, holdings]
+  );
+
+  const refreshEtfMetrics = useCallback(
+    async (forceLive = false) => {
+      if (isMutualFund) return;
+      const symbols = etfSymbolsKey ? etfSymbolsKey.split(',').filter(Boolean) : [];
+      if (symbols.length === 0) {
+        setMetricsMap({});
+        return;
+      }
+      const reqId = ++metricsReqIdRef.current;
+      setLoadingMetrics(true);
+      try {
+        const res = await fetchWatchlistMetrics(symbols, { forceLive });
+        if (reqId !== metricsReqIdRef.current) return;
+        setMetricsMap((prev) => ({ ...prev, ...res.metrics }));
+      } finally {
+        if (reqId === metricsReqIdRef.current) {
+          setLoadingMetrics(false);
+        }
+      }
+    },
+    [isMutualFund, etfSymbolsKey]
+  );
+
+  useEffect(() => {
+    if (isMutualFund) return;
+    const current = new Set(etfSymbolsKey ? etfSymbolsKey.split(',').filter(Boolean) : []);
+    let hasNew = false;
+    current.forEach((s) => {
+      if (!prevEtfSymbolsRef.current.has(s)) hasNew = true;
+    });
+    prevEtfSymbolsRef.current = current;
+    void refreshEtfMetrics(hasNew);
+  }, [isMutualFund, etfSymbolsKey, refreshEtfMetrics]);
+
   const fundHoldingsColumns = useMemo<ReadonlyArray<ColumnDef & { id: FundHoldingsColId }>>(
     () => [
       { id: 'instrument', label: 'Symbol / Name', align: 'left' },
@@ -139,6 +221,13 @@ export function FundPortfolioView({
       { id: 'marketValue', label: 'Market Value', align: 'right' },
       { id: 'dayChange', label: 'Day Chg', align: 'right' },
       { id: 'totalReturn', label: 'Total Return', align: 'right' },
+      ...(!isMutualFund
+        ? ([
+            { id: 'sma50', label: 'SMA50', align: 'right' },
+            { id: 'sma200', label: 'SMA200', align: 'right' },
+            { id: 'rsi14', label: 'RSI14', align: 'right' },
+          ] as const)
+        : []),
       { id: 'expenseRatio', label: 'ER %', align: 'right' },
       { id: 'weight', label: 'Weight', align: 'right' },
       { id: 'actions', label: 'Actions', align: 'right' },
@@ -148,7 +237,7 @@ export function FundPortfolioView({
 
   const colOrder = useColumnOrder(
     isMutualFund ? 'meridian_col_order_holdings_mf_v1' : 'meridian_col_order_holdings_etf_v1',
-    FUND_HOLDINGS_DEFAULT_ORDER
+    isMutualFund ? FUND_MF_HOLDINGS_DEFAULT_ORDER : FUND_ETF_HOLDINGS_DEFAULT_ORDER
   );
 
   // Reset selected symbol when switching between Mutual Funds and ETFs views
@@ -632,14 +721,28 @@ export function FundPortfolioView({
                 {holdings.length} active position{holdings.length === 1 ? '' : 's'}
               </p>
             </div>
-            <ColumnOrderMenu
-              columns={fundHoldingsColumns}
-              columnOrder={colOrder.columnOrder}
-              isCustomized={colOrder.isCustomized}
-              onMoveColumn={colOrder.moveColumn}
-              onReorderColumns={colOrder.reorderColumns}
-              onReset={colOrder.resetColumnOrder}
-            />
+            <div className="flex items-center gap-2">
+              {!isMutualFund && (
+                <button
+                  type="button"
+                  onClick={() => void refreshEtfMetrics(true)}
+                  disabled={loadingMetrics || holdings.length === 0}
+                  title="Refresh SMA50, SMA200, and RSI14 for held ETFs"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingMetrics ? 'animate-spin' : ''}`} />
+                  Refresh Technicals
+                </button>
+              )}
+              <ColumnOrderMenu
+                columns={fundHoldingsColumns}
+                columnOrder={colOrder.columnOrder}
+                isCustomized={colOrder.isCustomized}
+                onMoveColumn={colOrder.moveColumn}
+                onReorderColumns={colOrder.reorderColumns}
+                onReset={colOrder.resetColumnOrder}
+              />
+            </div>
           </div>
 
           <HorizontalScrollTable>
@@ -665,12 +768,17 @@ export function FundPortfolioView({
                     const colMeta = fundHoldingsColumns.find((c) => c.id === colId);
                     const alignClass = colId === 'instrument' ? 'text-left' : 'text-right';
 
+                    const stickyThClass =
+                      colId === 'instrument' && colIdx === 0
+                        ? 'sticky left-0 z-20 bg-slate-50 dark:bg-slate-900 border-r border-slate-200/80 dark:border-slate-800/80'
+                        : '';
+
                     return (
                       <th
                         key={colId}
                         {...colOrder.getHeaderDragProps(colId)}
                         title="Drag column header to reorder"
-                        className={`${pad} py-3 ${alignClass} whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                        className={`${pad} py-3 ${alignClass} ${stickyThClass} whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
                       >
                         {colMeta?.label || colId}
                       </th>
@@ -680,14 +788,73 @@ export function FundPortfolioView({
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {holdings.map((h) => {
+                  const sym = h.ticker.trim().toUpperCase();
+                  const m = metricsMap[sym];
+                  const isLoadingMetric = !isMutualFund && loadingMetrics && !m;
                   const retPos = h.totalReturn >= 0;
                   const dayPos = h.dayChange >= 0;
 
-                  const renderCell = (colId: FundHoldingsColId, pad: string) => {
+                  const livePrice =
+                    m && m.price > 0
+                      ? m.price
+                      : h.currentPrice > 0
+                        ? h.currentPrice
+                        : null;
+                  const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
+                  const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
+                  const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
+                  const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
+                  const belowBothSma = belowSma50 && belowSma200;
+
+                  const smaLightGreen =
+                    'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
+                  const smaBrightGreen =
+                    'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
+
+                  const sma50BgClass = belowBothSma
+                    ? smaBrightGreen
+                    : belowSma50
+                      ? smaLightGreen
+                      : 'text-slate-800 dark:text-slate-200';
+                  const sma200BgClass = belowBothSma
+                    ? smaBrightGreen
+                    : belowSma200
+                      ? smaLightGreen
+                      : 'text-slate-800 dark:text-slate-200';
+
+                  const sma50Title = belowBothSma
+                    ? 'Live price is below both SMA50 and SMA200'
+                    : belowSma50
+                      ? 'Live price is below SMA50'
+                      : undefined;
+                  const sma200Title = belowBothSma
+                    ? 'Live price is below both SMA50 and SMA200'
+                    : belowSma200
+                      ? 'Live price is below SMA200'
+                      : undefined;
+
+                  const rsiHighlightClass = getRsi14HighlightClass(m?.rsi14);
+                  const rsiTitle =
+                    m?.rsi14 !== null && m?.rsi14 !== undefined
+                      ? m.rsi14 < 35
+                        ? `RSI14 ${m.rsi14.toFixed(1)} (< 35 oversold threshold)`
+                        : m.rsi14 >= 65
+                          ? `RSI14 ${m.rsi14.toFixed(1)} (≥ 65 elevated threshold)`
+                          : `RSI14 ${m.rsi14.toFixed(1)}`
+                      : undefined;
+
+                  const renderCell = (colId: FundHoldingsColId, pad: string, isFirstCol: boolean) => {
                     switch (colId) {
                       case 'instrument':
                         return (
-                          <td key={colId} className={`${pad} py-3`}>
+                          <td
+                            key={colId}
+                            className={`${pad} py-3 ${
+                              isFirstCol
+                                ? 'sticky left-0 z-10 bg-white dark:bg-[#09090b] group-hover:bg-slate-50 dark:group-hover:bg-slate-900/40 border-r border-slate-100 dark:border-slate-800/80 transition-colors'
+                                : ''
+                            }`}
+                          >
                             <button
                               type="button"
                               onClick={() => setSelectedSymbol(h.ticker)}
@@ -765,6 +932,68 @@ export function FundPortfolioView({
                             <div className="text-[10px]">{formatPercent(h.totalReturnPercent)}</div>
                           </td>
                         );
+                      case 'sma50':
+                        return (
+                          <td
+                            key={colId}
+                            title={sma50Title}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                              hasSma50 && !isLoadingMetric ? sma50BgClass : ''
+                            }`}
+                          >
+                            {isLoadingMetric ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : hasSma50 ? (
+                              <span className="text-xs">
+                                {formatCurrency(m!.sma50!, h.currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'sma200':
+                        return (
+                          <td
+                            key={colId}
+                            title={sma200Title}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                              hasSma200 && !isLoadingMetric ? sma200BgClass : ''
+                            }`}
+                          >
+                            {isLoadingMetric ? (
+                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : hasSma200 ? (
+                              <span className="text-xs">
+                                {formatCurrency(m!.sma200!, h.currency)}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      case 'rsi14': {
+                        const hasRsi = m?.rsi14 !== null && m?.rsi14 !== undefined;
+                        return (
+                          <td
+                            key={colId}
+                            title={rsiTitle}
+                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                              hasRsi && !isLoadingMetric
+                                ? rsiHighlightClass || 'text-slate-800 dark:text-slate-200'
+                                : ''
+                            }`}
+                          >
+                            {isLoadingMetric ? (
+                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                            ) : hasRsi ? (
+                              <span className="text-xs font-medium">{m!.rsi14!.toFixed(1)}</span>
+                            ) : (
+                              <span className="text-xs text-slate-400">N/A</span>
+                            )}
+                          </td>
+                        );
+                      }
                       case 'expenseRatio':
                         return (
                           <td
@@ -810,7 +1039,7 @@ export function FundPortfolioView({
                   return (
                     <tr
                       key={h.ticker}
-                      className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-900/40"
+                      className="group transition-colors hover:bg-slate-50 dark:hover:bg-slate-900/40"
                     >
                       {colOrder.columnOrder.map((rawColId, colIdx) => {
                         const pad =
@@ -819,7 +1048,7 @@ export function FundPortfolioView({
                             : colIdx === colOrder.columnOrder.length - 1
                               ? 'pl-4 pr-5'
                               : 'px-4';
-                        return renderCell(rawColId as FundHoldingsColId, pad);
+                        return renderCell(rawColId as FundHoldingsColId, pad, colIdx === 0);
                       })}
                     </tr>
                   );

@@ -708,20 +708,40 @@ export function DividendHistoryView({
                   }}
                 />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#09090b',
-                    borderColor: '#334155',
-                    borderRadius: '6px',
-                    color: '#f8fafc',
-                    fontSize: '12px',
-                    fontFamily: 'IBM Plex Mono',
+                  cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload || payload.length === 0) return null;
+                    const row = payload[0]?.payload as
+                      | { monthKey: string; label: string; amount: number; kind: 'trailing' | 'forecast' }
+                      | undefined;
+                    if (!row) return null;
+                    const isTrailing = row.kind === 'trailing';
+                    return (
+                      <div className="rounded-md border border-slate-700 bg-[#09090b] px-3 py-2 font-mono text-xs text-slate-100 shadow-lg">
+                        <div className="mb-1 flex items-center justify-between gap-3 font-medium text-slate-200">
+                          <span>{row.label}</span>
+                          {row.label === dividerLabel && (
+                            <span className="text-[10px] text-slate-400">Current</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-xs ${
+                              isTrailing ? 'bg-emerald-500' : 'bg-blue-500'
+                            }`}
+                          />
+                          <span className={isTrailing ? 'text-emerald-400' : 'text-blue-400'}>
+                            {isTrailing ? 'Trailing Received' : 'Projected Forecast'}:
+                          </span>
+                          <span className="font-semibold text-white">
+                            {formatCurrency(Number(row.amount || 0), baseCurrency)}
+                          </span>
+                        </div>
+                      </div>
+                    );
                   }}
-                  formatter={(value: any, _name: any, item: any) => [
-                    formatCurrency(Number(value), baseCurrency),
-                    item?.payload?.kind === 'trailing' ? 'Trailing Received' : 'Projected Forecast',
-                  ]}
                 />
-                <Bar dataKey="amount" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                <Bar dataKey="amount" fill="#10b981" radius={[4, 4, 0, 0]} isAnimationActive={false}>
                   {combined24mData.map((entry) => (
                     <Cell
                       key={entry.monthKey}

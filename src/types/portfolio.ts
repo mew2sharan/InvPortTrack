@@ -398,6 +398,7 @@ export interface WatchlistMetrics {
 export type NavSection =
   | 'overview'
   | 'holdings'
+  | 'analysis'
   | 'watchlist'
   | 'trends'
   | 'transactions'

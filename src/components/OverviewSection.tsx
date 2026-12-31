@@ -1,11 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-} from 'recharts';
 import { ArrowRight, Plus, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   ChartRange,
@@ -19,11 +12,9 @@ import {
   WatchlistItem,
 } from '../types/portfolio';
 import {
-  ensureDirectoryLoaded,
   fetchFxRates,
   fetchMarketChart,
   fetchSmaCrossSignals,
-  getDirectorySector,
   SmaCrossSignal,
 } from '../services/marketApi';
 import { convertAmount } from '../utils/fundMath';
@@ -32,23 +23,10 @@ import {
   formatPercent,
   formatShares,
   formatSignedCurrency,
-  inferCountryForTicker,
-  resolveWatchlistSector,
 } from '../utils/portfolioMath';
 import { StockTechnicalChart } from './StockTechnicalChart';
 import { PortfolioVsIndexChart } from './PortfolioVsIndexChart';
 import { getBenchmarkBySymbol } from '../constants/benchmarks';
-
-const ALLOCATION_COLORS = [
-  '#2563eb',
-  '#10b981',
-  '#f59e0b',
-  '#6366f1',
-  '#06b6d4',
-  '#ec4899',
-  '#84cc16',
-  '#64748b',
-];
 
 const QUICK_RANGES: { id: ChartRange; label: string }[] = [
   { id: '1mo', label: '1M' },
@@ -104,20 +82,7 @@ export function OverviewSection({
   }, [holdings]);
 
   const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
-  const [directoryReadyTick, setDirectoryReadyTick] = useState(0);
   const leadTicker = holdings[0]?.ticker || '^GSPC';
-
-  useEffect(() => {
-    let active = true;
-    void ensureDirectoryLoaded().then((loaded) => {
-      if (active && loaded) {
-        setDirectoryReadyTick((n) => n + 1);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number> | null>(fxProp ?? null);
   const [loadingFx, setLoadingFx] = useState(!fxProp);
@@ -403,100 +368,6 @@ export function OverviewSection({
     () => trades.filter((t) => t.ticker.toUpperCase() === selectedSymbol.toUpperCase()),
     [trades, selectedSymbol]
   );
-
-  const allocationData = useMemo(() => {
-    if (holdings.length === 0) return [];
-    const top = holdings.slice(0, 7).map((h, i) => ({
-      name: h.ticker,
-      value: Number(convertAmount(h.marketValue, h.currency, summary.currency, activeFx).toFixed(2)),
-      weight: h.weight,
-      color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length],
-    }));
-    if (holdings.length > 7) {
-      const restVal = holdings
-        .slice(7)
-        .reduce((acc, h) => acc + convertAmount(h.marketValue, h.currency, summary.currency, activeFx), 0);
-      const restWeight = holdings.slice(7).reduce((acc, h) => acc + h.weight, 0);
-      top.push({
-        name: 'Other',
-        value: Number(restVal.toFixed(2)),
-        weight: restWeight,
-        color: ALLOCATION_COLORS[7],
-      });
-    }
-    return top;
-  }, [holdings, summary.currency, activeFx]);
-
-  const sectorData = useMemo(() => {
-    if (holdings.length === 0) return [];
-    const map = new Map<string, number>();
-    let totalVal = 0;
-    for (const h of holdings) {
-      const sector = resolveWatchlistSector({
-        ticker: h.ticker,
-        name: h.name,
-        assetType: 'STOCK',
-        liveSector: getDirectorySector(h.ticker),
-      });
-      const val = convertAmount(h.marketValue, h.currency, summary.currency, activeFx);
-      const prev = map.get(sector) || 0;
-      map.set(sector, prev + val);
-      totalVal += val;
-    }
-    const SECTOR_COLORS = [
-      '#2563eb',
-      '#10b981',
-      '#f59e0b',
-      '#6366f1',
-      '#06b6d4',
-      '#ec4899',
-      '#84cc16',
-      '#a855f7',
-      '#f97316',
-      '#14b8a6',
-    ];
-    return Array.from(map.entries())
-      .map(([name, value], i) => ({
-        name,
-        value: Number(value.toFixed(2)),
-        weight: totalVal > 0 ? (value / totalVal) * 100 : 0,
-        color: SECTOR_COLORS[i % SECTOR_COLORS.length],
-      }))
-      .sort((a, b) => b.value - a.value);
-  }, [holdings, summary.currency, activeFx, directoryReadyTick]);
-
-  const countryData = useMemo(() => {
-    if (holdings.length === 0) return [];
-    const map = new Map<string, number>();
-    let totalVal = 0;
-    for (const h of holdings) {
-      const country = inferCountryForTicker(h.ticker, h.currency);
-      const val = convertAmount(h.marketValue, h.currency, summary.currency, activeFx);
-      const prev = map.get(country) || 0;
-      map.set(country, prev + val);
-      totalVal += val;
-    }
-    const COUNTRY_COLORS = [
-      '#2563eb',
-      '#10b981',
-      '#f59e0b',
-      '#6366f1',
-      '#06b6d4',
-      '#ec4899',
-      '#84cc16',
-      '#a855f7',
-      '#f97316',
-      '#14b8a6',
-    ];
-    return Array.from(map.entries())
-      .map(([name, value], i) => ({
-        name,
-        value: Number(value.toFixed(2)),
-        weight: totalVal > 0 ? (value / totalVal) * 100 : 0,
-        color: COUNTRY_COLORS[i % COUNTRY_COLORS.length],
-      }))
-      .sort((a, b) => b.value - a.value);
-  }, [holdings, summary.currency, activeFx]);
 
   const isDayPositive = summary.dayChange >= 0;
   const isUnrealizedPositive = summary.unrealizedPnl >= 0;
@@ -823,267 +694,6 @@ export function OverviewSection({
           )}
         </div>
       </section>
-
-      {/* 3-Column Breakdown Row: Allocation, Sector Breakdown, Country Breakdown */}
-      <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-3">
-        {/* Portfolio Allocation */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Allocation
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Weight by current market value
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('holdings')}
-              className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap shrink-0"
-            >
-              View All
-            </button>
-          </div>
-
-          {allocationData.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                No open holdings yet
-              </p>
-              <p className="mt-1 max-w-[230px] text-xs text-slate-500 dark:text-slate-400">
-                Log your first buy trade to visualize real-time portfolio allocation weights.
-              </p>
-              <button
-                type="button"
-                onClick={() => onOpenNewTrade()}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Log First Trade
-              </button>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-1 flex-col justify-between">
-              <div className="mx-auto h-[175px] w-full max-w-[220px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={allocationData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={52}
-                      outerRadius={78}
-                      paddingAngle={2}
-                      stroke="none"
-                      isAnimationActive={false}
-                    >
-                      {allocationData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
-                        borderColor: darkMode ? '#334155' : '#e2e8f0',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        fontFamily: 'IBM Plex Mono',
-                        color: darkMode ? '#f1f5f9' : '#0f172a',
-                      }}
-                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
-                {allocationData.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                        {item.name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 font-mono tabular-nums">
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value, summary.currency)}
-                      </span>
-                      <span className="w-12 text-right font-medium text-slate-900 dark:text-slate-100">
-                        {item.weight.toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Sector Breakdown */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Sector Breakdown
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Exposure by GICS sector
-              </p>
-            </div>
-          </div>
-
-          {sectorData.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                No sector exposure
-              </p>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-1 flex-col justify-between">
-              <div className="mx-auto h-[175px] w-full max-w-[220px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={sectorData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={52}
-                      outerRadius={78}
-                      paddingAngle={2}
-                      stroke="none"
-                      isAnimationActive={false}
-                    >
-                      {sectorData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
-                        borderColor: darkMode ? '#334155' : '#e2e8f0',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        fontFamily: 'IBM Plex Mono',
-                        color: darkMode ? '#f1f5f9' : '#0f172a',
-                      }}
-                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 max-h-48 overflow-y-auto pr-1 dark:border-slate-800">
-                {sectorData.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {item.name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 font-mono tabular-nums">
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value, summary.currency)}
-                      </span>
-                      <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
-                        {item.weight.toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Country Breakdown */}
-        <section className="flex flex-col rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#09090b]">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Country Breakdown
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Exposure by geography
-              </p>
-            </div>
-          </div>
-
-          {countryData.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                No country exposure
-              </p>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-1 flex-col justify-between">
-              <div className="mx-auto h-[175px] w-full max-w-[220px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={countryData}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={52}
-                      outerRadius={78}
-                      paddingAngle={2}
-                      stroke="none"
-                      isAnimationActive={false}
-                    >
-                      {countryData.map((entry) => (
-                        <Cell key={entry.name} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: darkMode ? '#0f172a' : '#ffffff',
-                        borderColor: darkMode ? '#334155' : '#e2e8f0',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        fontFamily: 'IBM Plex Mono',
-                        color: darkMode ? '#f1f5f9' : '#0f172a',
-                      }}
-                      formatter={(val: any) => [formatCurrency(Number(val), summary.currency), 'Value']}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-
-              <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-4 max-h-48 overflow-y-auto pr-1 dark:border-slate-800">
-                {countryData.map((item) => (
-                  <div key={item.name} className="flex items-center justify-between text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-xs"
-                        style={{ backgroundColor: item.color }}
-                      />
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {item.name}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 font-mono tabular-nums">
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {formatCurrency(item.value, summary.currency)}
-                      </span>
-                      <span className="w-10 text-right font-medium text-slate-900 dark:text-slate-100">
-                        {item.weight.toFixed(1)}%
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
 
       {/* Golden Cross & Death Cross Signals */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
