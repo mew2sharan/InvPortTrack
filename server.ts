@@ -1170,6 +1170,7 @@ interface YahooFundamentals {
   analystTargetMedian: number | null;
   analystCount: number | null;
   recommendationKey: string | null;
+  sector: string | null;
 }
 
 const fundamentalsCache = new Map<string, { data: YahooFundamentals; expiresAt: number }>();
@@ -1195,6 +1196,7 @@ const EMPTY_FUNDAMENTALS: YahooFundamentals = {
   analystTargetMedian: null,
   analystCount: null,
   recommendationKey: null,
+  sector: null,
 };
 
 function toFiniteNumber(raw: unknown): number | null {
@@ -1226,7 +1228,7 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
     try {
       const url = `https://${host}/v10/finance/quoteSummary/${encodeURIComponent(
         symbol
-      )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory&crumb=${encodeURIComponent(
+      )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory,assetProfile&crumb=${encodeURIComponent(
         auth.crumb
       )}`;
       const res = await fetch(url, {
@@ -1247,6 +1249,7 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
       const fin = result.financialData || {};
       const detail = result.summaryDetail || {};
       const stats = result.defaultKeyStatistics || {};
+      const profile = result.assetProfile || {};
       const incomeStatements = Array.isArray(result.incomeStatementHistory?.incomeStatementHistory)
         ? result.incomeStatementHistory.incomeStatementHistory
         : [];
@@ -1298,6 +1301,8 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
         fin.recommendationKey.trim().toLowerCase() !== 'none'
           ? fin.recommendationKey.trim().toLowerCase()
           : null;
+      const sector =
+        typeof profile.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
 
       const data: YahooFundamentals = {
         trailingPE: trailingPERaw !== null ? Number(trailingPERaw.toFixed(2)) : null,
@@ -1320,6 +1325,7 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
         analystTargetMedian,
         analystCount,
         recommendationKey,
+        sector,
       };
 
       fundamentalsCache.set(symbol, { data, expiresAt: now + 5 * 60 * 1000 });
@@ -1880,6 +1886,7 @@ async function createServer() {
           debtToEbitda: fund.debtToEbitda,
           netDebtToEbitda: fund.netDebtToEbitda,
           financialCurrency: fund.financialCurrency,
+          sector: fund.sector,
           fetchedAt,
           source: 'live' as const,
         };

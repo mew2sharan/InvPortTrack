@@ -6,6 +6,7 @@ import {
   Bell,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Pencil,
   Plus,
@@ -32,7 +33,14 @@ import {
   searchMarketTickers,
 } from '../services/marketApi';
 import { inferCurrencyFromTicker } from '../utils/avanzaFees';
-import { formatCurrency, formatPercent, formatSignedCurrency } from '../utils/portfolioMath';
+import {
+  formatCurrency,
+  formatPercent,
+  formatSignedCurrency,
+  getRsi14HighlightClass,
+  resolveWatchlistSector,
+  WATCHLIST_SECTOR_OPTIONS,
+} from '../utils/portfolioMath';
 import {
   looksLikeTicker,
   registerCanonicalStockName,
@@ -180,6 +188,21 @@ function formatTime(ts: number): string {
   });
 }
 
+const SECTOR_GROUP_STORAGE_KEY = 'meridian_watchlist_group_sector_v1';
+const SECTOR_OVERRIDES_STORAGE_KEY = 'meridian_watchlist_sector_overrides_v1';
+
+const SECTOR_TAIL_ORDER: Record<string, number> = {
+  'ETFs & Index Funds': 1,
+  'Mutual Funds': 2,
+  Commodities: 3,
+  'Digital Assets': 4,
+  Other: 5,
+};
+
+function toSectorAnchorId(sector: string): string {
+  return `watchlist-sector-${sector.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+}
+
 export function WatchlistView({
   items,
   trades,
@@ -229,10 +252,56 @@ export function WatchlistView({
     Record<string, { customPe?: string; userTargetPrice?: string; notes?: string }>
   >({});
 
+  const [groupBySector, setGroupBySector] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem(SECTOR_GROUP_STORAGE_KEY);
+      if (saved === 'false') return false;
+    } catch {
+      // Ignore storage access errors
+    }
+    return true;
+  });
+  const [collapsedSectors, setCollapsedSectors] = useState<Record<string, boolean>>({});
+  const [sectorOverrides, setSectorOverrides] = useState<Record<string, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(SECTOR_OVERRIDES_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: Record<string, string> = {};
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (typeof v === 'string' && v.trim()) {
+            clean[k.toUpperCase()] = v.trim();
+          }
+        });
+        return clean;
+      }
+    } catch {
+      // Ignore storage parse errors
+    }
+    return {};
+  });
+
   const reqIdRef = useRef(0);
   const searchReqIdRef = useRef(0);
   const lastSearchQueryRef = useRef('');
   const prevSymbolsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SECTOR_GROUP_STORAGE_KEY, groupBySector ? 'true' : 'false');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [groupBySector]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SECTOR_OVERRIDES_STORAGE_KEY, JSON.stringify(sectorOverrides));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [sectorOverrides]);
 
   const {
     columnOrder,
@@ -582,15 +651,24 @@ export function WatchlistView({
     const mapped = items
       .filter((item) => filterTab === 'ALL' || item.assetType === filterTab)
       .map((item) => {
-        const m = metricsMap[item.ticker.toUpperCase()];
+        const sym = item.ticker.toUpperCase();
+        const m = metricsMap[sym];
         const displayName = m?.name && m.name !== item.ticker ? m.name : item.name;
-        return { item, m, displayName };
+        const autoSector = resolveWatchlistSector({
+          ticker: sym,
+          name: displayName,
+          assetType: item.assetType,
+          liveSector: m?.sector,
+        });
+        const sector = sectorOverrides[sym] || autoSector;
+        return { item, m, displayName, autoSector, sector };
       })
-      .filter(({ item, displayName }) => {
+      .filter(({ item, displayName, sector }) => {
         if (!q) return true;
         return (
           item.ticker.toLowerCase().includes(q) ||
           displayName.toLowerCase().includes(q) ||
+          sector.toLowerCase().includes(q) ||
           (item.exchange || '').toLowerCase().includes(q) ||
           (item.notes || '').toLowerCase().includes(q)
         );
@@ -635,7 +713,103 @@ export function WatchlistView({
     });
 
     return mapped;
-  }, [items, metricsMap, filterTab, tableFilter, sortKey, sortDir]);
+  }, [items, metricsMap, sectorOverrides, filterTab, tableFilter, sortKey, sortDir]);
+
+  const sectorSections = useMemo(() => {
+    const groups = new Map<string, typeof rows>();
+    rows.forEach((row) => {
+      const bucket = groups.get(row.sector);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        groups.set(row.sector, [row]);
+      }
+    });
+
+    return Array.from(groups.entries())
+      .sort(([secA, rowsA], [secB, rowsB]) => {
+        const tailA = SECTOR_TAIL_ORDER[secA] ?? 0;
+        const tailB = SECTOR_TAIL_ORDER[secB] ?? 0;
+        if (tailA !== tailB) return tailA - tailB;
+        if (tailA === 0 && rowsB.length !== rowsA.length) {
+          return rowsB.length - rowsA.length;
+        }
+        return secA.localeCompare(secB);
+      })
+      .map(([sector, secRows]) => {
+        let belowBothCount = 0;
+        let belowOneSmaCount = 0;
+        let oversoldCount = 0;
+        const peVals: number[] = [];
+
+        secRows.forEach(({ m }) => {
+          if (!m) return;
+          const live = m.price > 0 ? m.price : null;
+          const b50 = live !== null && m.sma50 !== null && live < m.sma50;
+          const b200 = live !== null && m.sma200 !== null && live < m.sma200;
+          if (b50 && b200) belowBothCount += 1;
+          else if (b50 || b200) belowOneSmaCount += 1;
+          if (m.rsi14 !== null && m.rsi14 <= 30) oversoldCount += 1;
+          if (m.pe !== null && m.pe > 0) peVals.push(m.pe);
+        });
+
+        const avgPe =
+          peVals.length > 0 ? peVals.reduce((acc, v) => acc + v, 0) / peVals.length : null;
+
+        return {
+          sector,
+          anchorId: toSectorAnchorId(sector),
+          rows: secRows,
+          belowBothCount,
+          belowOneSmaCount,
+          oversoldCount,
+          avgPe,
+        };
+      });
+  }, [rows]);
+
+  const allSectorsCollapsed =
+    sectorSections.length > 0 && sectorSections.every((s) => Boolean(collapsedSectors[s.sector]));
+
+  const toggleSectorCollapsed = (sector: string) => {
+    setCollapsedSectors((prev) => ({ ...prev, [sector]: !prev[sector] }));
+  };
+
+  const handleToggleAllSectors = () => {
+    if (allSectorsCollapsed) {
+      setCollapsedSectors({});
+    } else {
+      const next: Record<string, boolean> = {};
+      sectorSections.forEach((s) => {
+        next[s.sector] = true;
+      });
+      setCollapsedSectors(next);
+    }
+  };
+
+  const jumpToSector = (sector: string, anchorId: string) => {
+    setCollapsedSectors((prev) => ({ ...prev, [sector]: false }));
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(anchorId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
+
+  const setTickerSectorOverride = (sym: string, value: string) => {
+    const cleanSym = sym.toUpperCase();
+    const trimmed = value.trim();
+    setSectorOverrides((prev) => {
+      const next = { ...prev };
+      if (!trimmed) {
+        delete next[cleanSym];
+      } else {
+        next[cleanSym] = trimmed;
+      }
+      return next;
+    });
+  };
 
   const counts = useMemo(() => {
     let stocks = 0;
@@ -668,6 +842,1029 @@ export function WatchlistView({
 
     return { stocks, etfs, funds, aboveSma50, aboveSma200, oversold, overbought, avgPe };
   }, [items, metricsMap]);
+
+  const renderWatchlistTable = (tableRows: typeof rows) => (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-left text-sm">
+        <thead>
+          <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            {columnOrder.map((rawColId, colIdx) => {
+              const colId = rawColId as WatchlistColumnId;
+              const pad =
+                colIdx === 0
+                  ? 'pl-5 pr-3'
+                  : colIdx === columnOrder.length - 1
+                    ? 'pl-3 pr-5'
+                    : 'px-3';
+              const isDragging = draggedColId === colId;
+              const isDragOver = dragOverColId === colId && draggedColId !== colId;
+              const dragClass = isDragging
+                ? 'opacity-40'
+                : isDragOver
+                  ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-l-blue-500'
+                  : '';
+
+              const headerContent = (() => {
+                switch (colId) {
+                  case 'name':
+                    return (
+                      <button type="button" onClick={() => handleSort('name')} className="hover:text-slate-900 dark:hover:text-white">
+                        Instrument {renderSortIcon('name')}
+                      </button>
+                    );
+                  case 'price':
+                    return (
+                      <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
+                        Live Price {renderSortIcon('price')}
+                      </button>
+                    );
+                  case 'analystTargetPrice':
+                    return (
+                      <button type="button" onClick={() => handleSort('analystTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                        Analyst Target {renderSortIcon('analystTargetPrice')}
+                      </button>
+                    );
+                  case 'analystUpside':
+                    return (
+                      <button type="button" onClick={() => handleSort('analystUpside')} className="hover:text-slate-900 dark:hover:text-white">
+                        Analyst Upside {renderSortIcon('analystUpside')}
+                      </button>
+                    );
+                  case 'userTargetPrice':
+                    return (
+                      <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
+                        User Target {renderSortIcon('userTargetPrice')}
+                      </button>
+                    );
+                  case 'sma50':
+                    return (
+                      <button type="button" onClick={() => handleSort('sma50')} className="hover:text-slate-900 dark:hover:text-white">
+                        SMA50 {renderSortIcon('sma50')}
+                      </button>
+                    );
+                  case 'sma200':
+                    return (
+                      <button type="button" onClick={() => handleSort('sma200')} className="hover:text-slate-900 dark:hover:text-white">
+                        SMA200 {renderSortIcon('sma200')}
+                      </button>
+                    );
+                  case 'rsi14':
+                    return (
+                      <button type="button" onClick={() => handleSort('rsi14')} className="hover:text-slate-900 dark:hover:text-white">
+                        RSI14 {renderSortIcon('rsi14')}
+                      </button>
+                    );
+                  case 'pe':
+                    return (
+                      <button type="button" onClick={() => handleSort('pe')} className="hover:text-slate-900 dark:hover:text-white">
+                        P/E {renderSortIcon('pe')}
+                      </button>
+                    );
+                  case 'customPe':
+                    return (
+                      <button type="button" onClick={() => handleSort('customPe')} className="hover:text-slate-900 dark:hover:text-white">
+                        Avg / Med P/E {renderSortIcon('customPe')}
+                      </button>
+                    );
+                  case 'netDebt':
+                    return (
+                      <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
+                        Net Debt {renderSortIcon('netDebt')}
+                      </button>
+                    );
+                  case 'debtToEbitda':
+                    return (
+                      <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
+                        Debt/EBITDA {renderSortIcon('debtToEbitda')}
+                      </button>
+                    );
+                  case 'notes':
+                    return 'Remarks';
+                  case 'actions':
+                    return 'Actions';
+                }
+              })();
+
+              const alignClass =
+                colId === 'name' || colId === 'notes' ? 'text-left' : 'text-right';
+
+              return (
+                <th
+                  key={colId}
+                  {...getHeaderDragProps(colId)}
+                  title="Drag column header to reorder"
+                  className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
+                >
+                  {headerContent}
+                </th>
+              );
+            })}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+          {tableRows.map(({ item, m, displayName, autoSector, sector }) => {
+            const sym = item.ticker.toUpperCase();
+            const verifiedMetricCur = m && m.source !== 'fallback' ? m.currency : undefined;
+            const currency = inferCurrencyFromTicker(sym, verifiedMetricCur || item.currency);
+            const finCurrency = m?.financialCurrency || currency;
+            const isExpanded = expandedTicker === sym;
+            const isLoadingRow = loadingMetrics && !m;
+
+            const peTitle =
+              m && (m.trailingPE !== null || m.forwardPE !== null)
+                ? `Trailing P/E: ${m.trailingPE ?? 'N/A'} · Forward P/E: ${m.forwardPE ?? 'N/A'}`
+                : 'P/E ratio unavailable';
+            const hasCustomPe = typeof item.customPe === 'number' && Number.isFinite(item.customPe);
+            const customPeVal = hasCustomPe ? item.customPe! : null;
+            const histPeHint = m?.medianPe ?? m?.avgPe ?? null;
+            const customPeTitle = [
+              hasCustomPe ? `Your Avg/Med P/E: ${customPeVal!.toFixed(2)}` : 'Click to set your own Avg / Med P/E',
+              m && (m.medianPe !== null || m.avgPe !== null)
+                ? `Market ref — Median: ${m.medianPe !== null ? m.medianPe.toFixed(1) : 'N/A'} · Avg: ${m.avgPe !== null ? m.avgPe.toFixed(1) : 'N/A'}`
+                : '',
+              m?.peHistory && m.peHistory.length > 0
+                ? `Annual P/E: ${m.peHistory.map((h) => `${h.year}: ${h.pe.toFixed(1)}`).join(' · ')}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+
+            const analystTarget = m?.analystTargetPrice ?? null;
+            const analystDiffPct =
+              analystTarget !== null && m && m.price > 0
+                ? ((analystTarget - m.price) / m.price) * 100
+                : null;
+            const analystDiffAmt =
+              analystTarget !== null && m && m.price > 0
+                ? analystTarget - m.price
+                : null;
+            const analystUpsideTitle =
+              analystDiffPct !== null && analystDiffAmt !== null
+                ? `Upside / Downside vs Live Price: ${formatPercent(analystDiffPct)} (${formatSignedCurrency(analystDiffAmt, currency)})`
+                : 'Analyst target upside/downside unavailable for this instrument';
+            const analystTitle =
+              analystTarget !== null
+                ? [
+                    `Mean Target: ${formatCurrency(analystTarget, currency)}`,
+                    m?.analystTargetMedian !== null && m?.analystTargetMedian !== undefined
+                      ? `Median Target: ${formatCurrency(m.analystTargetMedian, currency)}`
+                      : '',
+                    m?.analystTargetLow !== null &&
+                    m?.analystTargetHigh !== null &&
+                    m?.analystTargetLow !== undefined &&
+                    m?.analystTargetHigh !== undefined
+                      ? `Range: ${formatCurrency(m.analystTargetLow, currency)} – ${formatCurrency(m.analystTargetHigh, currency)}`
+                      : '',
+                    m?.analystCount ? `Analysts: ${m.analystCount}` : '',
+                    m?.recommendationKey ? `Consensus: ${m.recommendationKey.toUpperCase()}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n')
+                : 'Analyst target price unavailable for this instrument';
+
+            const livePrice = m && m.price > 0 ? m.price : null;
+            const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
+            const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
+            const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
+            const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
+            const belowBothSma = belowSma50 && belowSma200;
+
+            const smaLightGreen =
+              'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
+            const smaBrightGreen =
+              'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
+
+            const sma50BgClass = belowBothSma
+              ? smaBrightGreen
+              : belowSma50
+                ? smaLightGreen
+                : 'text-slate-800 dark:text-slate-200';
+            const sma200BgClass = belowBothSma
+              ? smaBrightGreen
+              : belowSma200
+                ? smaLightGreen
+                : 'text-slate-800 dark:text-slate-200';
+
+            const sma50Title = belowBothSma
+              ? 'Live price is below both SMA50 and SMA200'
+              : belowSma50
+                ? 'Live price is below SMA50'
+                : undefined;
+            const sma200Title = belowBothSma
+              ? 'Live price is below both SMA50 and SMA200'
+              : belowSma200
+                ? 'Live price is below SMA200'
+                : undefined;
+
+            const rsiHighlightClass = getRsi14HighlightClass(m?.rsi14);
+            const rsiTitle =
+              m?.rsi14 !== null && m?.rsi14 !== undefined
+                ? m.rsi14 < 35
+                  ? `RSI14 ${m.rsi14.toFixed(1)} (< 35 oversold threshold)`
+                  : m.rsi14 >= 65
+                    ? `RSI14 ${m.rsi14.toFixed(1)} (≥ 65 elevated threshold)`
+                    : `RSI14 ${m.rsi14.toFixed(1)}`
+                : undefined;
+
+            const hasUserTarget =
+              typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice);
+            const userTargetVal = hasUserTarget ? item.userTargetPrice! : null;
+            const userTargetDiffPct =
+              userTargetVal !== null && m && m.price > 0
+                ? ((userTargetVal - m.price) / m.price) * 100
+                : null;
+
+            const isEditingCustomPe = editingCell?.id === item.id && editingCell.field === 'customPe';
+            const isEditingUserTarget =
+              editingCell?.id === item.id && editingCell.field === 'userTargetPrice';
+            const isEditingNote = editingCell?.id === item.id && editingCell.field === 'notes';
+            const isSavingCustomPe = savingCellKey === `${item.id}:customPe`;
+            const isSavingUserTarget = savingCellKey === `${item.id}:userTargetPrice`;
+            const isSavingNote = savingCellKey === `${item.id}:notes`;
+            const isSavingExpanded = savingCellKey === `${item.id}:expanded`;
+
+            const netDebtTitle =
+              m && m.totalDebt !== null && m.totalCash !== null
+                ? `Total Debt: ${formatCompactMoney(m.totalDebt, finCurrency)} · Cash: ${formatCompactMoney(m.totalCash, finCurrency)} · Net Debt: ${formatCompactMoney(m.netDebt, finCurrency)}`
+                : 'Balance sheet data unavailable (typical for ETFs & mutual funds)';
+            const debtEbitdaTitle =
+              m && m.debtToEbitda !== null
+                ? `Total Debt / EBITDA: ${m.debtToEbitda.toFixed(2)}x · Net Debt / EBITDA: ${m.netDebtToEbitda !== null ? `${m.netDebtToEbitda.toFixed(2)}x` : 'N/A'} · EBITDA: ${formatCompactMoney(m.ebitda, finCurrency)}`
+                : 'Debt/EBITDA unavailable (typical for ETFs, mutual funds, or negative EBITDA)';
+
+            const expDraft = expandedDrafts[item.id];
+            const expPeStr =
+              expDraft?.customPe !== undefined
+                ? expDraft.customPe
+                : hasCustomPe
+                  ? String(customPeVal)
+                  : '';
+            const expTargetStr =
+              expDraft?.userTargetPrice !== undefined
+                ? expDraft.userTargetPrice
+                : hasUserTarget
+                  ? String(userTargetVal)
+                  : '';
+            const expNotesStr = expDraft?.notes !== undefined ? expDraft.notes : item.notes || '';
+            const hasExpChanges = Boolean(
+              expDraft &&
+                (expPeStr !== (hasCustomPe ? String(customPeVal) : '') ||
+                  expTargetStr !== (hasUserTarget ? String(userTargetVal) : '') ||
+                  expNotesStr !== (item.notes || ''))
+            );
+
+            const sectorOptionsList = WATCHLIST_SECTOR_OPTIONS.includes(sector)
+              ? WATCHLIST_SECTOR_OPTIONS
+              : [sector, ...WATCHLIST_SECTOR_OPTIONS];
+
+            const renderCell = (colId: WatchlistColumnId, pad: string) => {
+              switch (colId) {
+                case 'name':
+                  return (
+                    <td key={colId} className={`${pad} py-3`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isExpanded) {
+                            setExpandedTicker(null);
+                            return;
+                          }
+                          const symTrades = trades.filter((t) => t.ticker.toUpperCase() === sym);
+                          if (symTrades.length > 0) {
+                            const earliest = symTrades.map((t) => t.date).filter(Boolean).sort()[0];
+                            if (earliest) {
+                              const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
+                              if (ageDays > 365) setChartRange('5y');
+                              else if (ageDays > 180) setChartRange('1y');
+                            }
+                          }
+                          setExpandedTicker(sym);
+                        }}
+                        className="flex items-center gap-2 text-left group"
+                      >
+                        <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
+                            {displayName}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {sym} · {assetTypeLabel(item.assetType)} · {currency}
+                            {!groupBySector ? ` · ${sector}` : ''}
+                          </div>
+                        </div>
+                      </button>
+                    </td>
+                  );
+                case 'price':
+                  return (
+                    <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : m ? (
+                        <>
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                            {formatCurrency(m.price, currency)}
+                          </div>
+                          <div
+                            className={`text-[10px] ${
+                              m.changePercent >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {formatPercent(m.changePercent)}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
+                    </td>
+                  );
+                case 'analystTargetPrice':
+                  return (
+                    <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`} title={analystTitle}>
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : analystTarget !== null ? (
+                        <span className="text-xs text-slate-800 dark:text-slate-200">
+                          {formatCurrency(analystTarget, currency)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'analystUpside':
+                  return (
+                    <td
+                      key={colId}
+                      className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap`}
+                      title={analystUpsideTitle}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : analystDiffPct !== null ? (
+                        <span
+                          className={`text-xs font-semibold ${
+                            analystDiffPct >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {formatPercent(analystDiffPct)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'userTargetPrice':
+                  return (
+                    <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
+                      {isEditingUserTarget ? (
+                        <div className="flex items-center justify-end gap-1">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            autoFocus
+                            value={cellDraft}
+                            disabled={isSavingUserTarget}
+                            onChange={(e) => setCellDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveInlineField(item.id, 'userTargetPrice', cellDraft);
+                              } else if (e.key === 'Escape') {
+                                cancelInlineEdit();
+                              }
+                            }}
+                            placeholder="Target"
+                            className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingUserTarget}
+                            onClick={() => void saveInlineField(item.id, 'userTargetPrice', cellDraft)}
+                            aria-label="Save user target price"
+                            className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingUserTarget}
+                            onClick={cancelInlineEdit}
+                            aria-label="Cancel edit"
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startInlineEdit(item, 'userTargetPrice')}
+                          title={
+                            hasUserTarget
+                              ? `Your Target: ${formatCurrency(userTargetVal!, currency)} (click to edit)`
+                              : 'Click to set your own target price'
+                          }
+                          className="group/cell ml-auto block text-right"
+                        >
+                          {hasUserTarget ? (
+                            <>
+                              <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
+                                <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                <span>{formatCurrency(userTargetVal!, currency)}</span>
+                              </div>
+                              {userTargetDiffPct !== null && (
+                                <div
+                                  className={`text-[10px] ${
+                                    userTargetDiffPct >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {formatPercent(userTargetDiffPct)}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                              Set target
+                              <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </td>
+                  );
+                case 'sma50':
+                  return (
+                    <td
+                      key={colId}
+                      title={sma50Title}
+                      className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
+                        hasSma50 && !isLoadingRow ? sma50BgClass : ''
+                      }`}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : hasSma50 ? (
+                        <span className="text-xs">
+                          {formatCurrency(m!.sma50!, currency)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'sma200':
+                  return (
+                    <td
+                      key={colId}
+                      title={sma200Title}
+                      className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
+                        hasSma200 && !isLoadingRow ? sma200BgClass : ''
+                      }`}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : hasSma200 ? (
+                        <span className="text-xs">
+                          {formatCurrency(m!.sma200!, currency)}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'rsi14':
+                  return (
+                    <td
+                      key={colId}
+                      title={rsiTitle}
+                      className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
+                        !isLoadingRow && rsiHighlightClass
+                          ? rsiHighlightClass
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
+                        <span className="text-xs">{m.rsi14.toFixed(1)}</span>
+                      ) : (
+                        <span className="text-xs text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'pe':
+                  return (
+                    <td
+                      key={colId}
+                      className={`${pad} py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300`}
+                      title={peTitle}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : m?.pe !== null && m?.pe !== undefined ? (
+                        m.pe.toFixed(2)
+                      ) : (
+                        <span className="text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'customPe':
+                  return (
+                    <td
+                      key={colId}
+                      className={`${pad} py-3 text-right font-mono tabular-nums`}
+                      title={customPeTitle}
+                    >
+                      {isEditingCustomPe ? (
+                        <div className="flex items-center justify-end gap-1">
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            autoFocus
+                            value={cellDraft}
+                            disabled={isSavingCustomPe}
+                            onChange={(e) => setCellDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveInlineField(item.id, 'customPe', cellDraft);
+                              } else if (e.key === 'Escape') {
+                                cancelInlineEdit();
+                              }
+                            }}
+                            placeholder="P/E"
+                            className="w-16 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingCustomPe}
+                            onClick={() => void saveInlineField(item.id, 'customPe', cellDraft)}
+                            aria-label="Save Avg/Med P/E"
+                            className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingCustomPe}
+                            onClick={cancelInlineEdit}
+                            aria-label="Cancel edit"
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startInlineEdit(item, 'customPe')}
+                          className="group/cell ml-auto block text-right"
+                        >
+                          {hasCustomPe ? (
+                            <>
+                              <div
+                                className={`inline-flex items-center gap-1 text-xs font-medium ${
+                                  m?.pe !== null &&
+                                  m?.pe !== undefined &&
+                                  m.pe > 0 &&
+                                  m.pe < customPeVal! * 0.9
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : m?.pe !== null &&
+                                        m?.pe !== undefined &&
+                                        m.pe > customPeVal! * 1.15
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-900 dark:text-white'
+                                }`}
+                              >
+                                <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
+                                <span>{customPeVal!.toFixed(1)}</span>
+                              </div>
+                              {histPeHint !== null && (
+                                <div className="text-[10px] text-slate-400">
+                                  Mkt {histPeHint.toFixed(1)}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
+                                <span>Set P/E</span>
+                                <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
+                              </div>
+                              {histPeHint !== null && (
+                                <div className="text-[10px] text-slate-400">
+                                  Auto {histPeHint.toFixed(1)}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </td>
+                  );
+                case 'netDebt':
+                  return (
+                    <td
+                      key={colId}
+                      className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
+                      title={netDebtTitle}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : m?.netDebt !== null && m?.netDebt !== undefined ? (
+                        <span
+                          className={
+                            m.netDebt < 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }
+                        >
+                          {formatCompactMoney(m.netDebt, finCurrency)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'debtToEbitda':
+                  return (
+                    <td
+                      key={colId}
+                      className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
+                      title={debtEbitdaTitle}
+                    >
+                      {isLoadingRow ? (
+                        <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+                      ) : m?.debtToEbitda !== null && m?.debtToEbitda !== undefined ? (
+                        <span
+                          className={
+                            m.debtToEbitda >= 4.5
+                              ? 'font-semibold text-rose-600 dark:text-rose-400'
+                              : m.debtToEbitda >= 3
+                                ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                : 'text-slate-700 dark:text-slate-300'
+                          }
+                        >
+                          {m.debtToEbitda.toFixed(2)}x
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">N/A</span>
+                      )}
+                    </td>
+                  );
+                case 'notes':
+                  return (
+                    <td key={colId} className={`${pad} py-3 max-w-[200px]`}>
+                      {isEditingNote ? (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={cellDraft}
+                            disabled={isSavingNote}
+                            onChange={(e) => setCellDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void saveInlineField(item.id, 'notes', cellDraft);
+                              } else if (e.key === 'Escape') {
+                                cancelInlineEdit();
+                              }
+                            }}
+                            placeholder="Add remark..."
+                            className="w-36 rounded border border-blue-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingNote}
+                            onClick={() => void saveInlineField(item.id, 'notes', cellDraft)}
+                            aria-label="Save remark"
+                            title="Save remark"
+                            className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingNote}
+                            onClick={cancelInlineEdit}
+                            aria-label="Cancel remark edit"
+                            title="Cancel"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startInlineEdit(item, 'notes')}
+                          title={item.notes || 'Click to add a remark'}
+                          className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                        >
+                          {item.notes ? (
+                            <span className="truncate">{item.notes}</span>
+                          ) : (
+                            <span className="text-slate-400 italic">Add remark</span>
+                          )}
+                          <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/note:opacity-70" />
+                        </button>
+                      )}
+                    </td>
+                  );
+                case 'actions':
+                  return (
+                    <td key={colId} className={`${pad} py-3 text-right`}>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onInspectTicker(sym)}
+                          title={`Open ${sym} in Market Trends`}
+                          aria-label={`Open ${sym} chart`}
+                          className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"
+                        >
+                          <TrendingUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCreateAlertForTicker(sym)}
+                          title={`Create price alert for ${sym}`}
+                          aria-label={`Alert ${sym}`}
+                          className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
+                        >
+                          <Bell className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onTradeTicker(sym, item.assetType)}
+                          title={`Log buy/sell for ${sym}`}
+                          aria-label={`Trade ${sym}`}
+                          className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (expandedTicker === sym) setExpandedTicker(null);
+                            onRemoveItem(item.id);
+                          }}
+                          title={`Remove ${sym} from watchlist`}
+                          aria-label={`Remove ${sym}`}
+                          className="rounded p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  );
+              }
+            };
+
+            return (
+              <Fragment key={item.id}>
+                <tr
+                  className={`transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40 ${
+                    isExpanded ? 'bg-slate-50/60 dark:bg-slate-900/50' : ''
+                  }`}
+                >
+                  {columnOrder.map((rawColId, colIdx) => {
+                    const pad =
+                      colIdx === 0
+                        ? 'pl-5 pr-3'
+                        : colIdx === columnOrder.length - 1
+                          ? 'pl-3 pr-5'
+                          : 'px-3';
+                    return renderCell(rawColId as WatchlistColumnId, pad);
+                  })}
+                </tr>
+
+                {isExpanded && (
+                  <tr>
+                    <td
+                      colSpan={columnOrder.length}
+                      className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
+                    >
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-4 text-xs">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {displayName} ({sym})
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>Sector:</span>
+                            <select
+                              value={sectorOverrides[sym] || ''}
+                              onChange={(e) => setTickerSectorOverride(sym, e.target.value)}
+                              aria-label={`Sector for ${sym}`}
+                              className="rounded border border-slate-300 bg-white px-2 py-0.5 font-sans text-[11px] text-slate-800 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <option value="">Auto ({autoSector})</option>
+                              {sectorOptionsList.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {analystTarget !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Analyst Target: {formatCurrency(analystTarget, currency)}
+                              {m?.analystCount ? ` (${m.analystCount} analysts` : ''}
+                              {m?.recommendationKey
+                                ? `${m?.analystCount ? ' · ' : ' ('}${m.recommendationKey.toUpperCase()})`
+                                : m?.analystCount
+                                  ? ')'
+                                  : ''}
+                            </span>
+                          )}
+                          {m && m.medianPe !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Mkt Med P/E: {m.medianPe.toFixed(2)}
+                              {m.avgPe !== null ? ` · Avg: ${m.avgPe.toFixed(2)}` : ''}
+                            </span>
+                          )}
+                          {m && m.totalDebt !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Total Debt: {formatCompactMoney(m.totalDebt, finCurrency)}
+                            </span>
+                          )}
+                          {m && m.totalCash !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Cash: {formatCompactMoney(m.totalCash, finCurrency)}
+                            </span>
+                          )}
+                          {m && m.ebitda !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              EBITDA: {formatCompactMoney(m.ebitda, finCurrency)}
+                            </span>
+                          )}
+                          {m && m.netDebtToEbitda !== null && (
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              Net Debt/EBITDA: {m.netDebtToEbitda.toFixed(2)}x
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 rounded-md bg-slate-200/70 p-0.5 dark:bg-slate-900">
+                          {CHART_RANGES.map((r) => (
+                            <button
+                              key={r.value}
+                              type="button"
+                              onClick={() => setChartRange(r.value)}
+                              className={`rounded px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
+                                chartRange === r.value
+                                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              {r.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {m?.peHistory && m.peHistory.length > 0 && (
+                        <div className="mb-3 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
+                            Annual P/E reference:
+                          </span>
+                          {m.peHistory.map((h) => (
+                            <span key={h.year}>
+                              {h.year}: <span className="text-slate-800 dark:text-slate-200">{h.pe.toFixed(1)}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {loadingChart ? (
+                        <div className="h-[260px] animate-pulse rounded-md bg-slate-200/60 dark:bg-slate-900" />
+                      ) : chartData && chartData.points.length > 0 ? (
+                        <StockTechnicalChart
+                          chartData={chartData}
+                          trades={trades.filter((t) => t.ticker.toUpperCase() === sym)}
+                          holding={holdings.find((h) => h.ticker.toUpperCase() === sym)}
+                          darkMode={darkMode}
+                          priceHeight={240}
+                          showVolume={false}
+                          showRsiPanel
+                          showMacdPanel={false}
+                          onRequestRange={setChartRange}
+                        />
+                      ) : (
+                        <div className="rounded-md border border-slate-200 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                          Historical chart data unavailable for {sym}.
+                        </div>
+                      )}
+
+                      <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-12 sm:items-end dark:border-slate-800">
+                        <div className="sm:col-span-2">
+                          <label
+                            htmlFor={`watchlist-pe-${item.id}`}
+                            className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                          >
+                            Avg / Med P/E
+                          </label>
+                          <input
+                            id={`watchlist-pe-${item.id}`}
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            value={expPeStr}
+                            onChange={(e) =>
+                              setExpandedDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: { ...prev[item.id], customPe: e.target.value },
+                              }))
+                            }
+                            placeholder="e.g. 22.5"
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label
+                            htmlFor={`watchlist-target-${item.id}`}
+                            className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                          >
+                            User Target ({currency})
+                          </label>
+                          <input
+                            id={`watchlist-target-${item.id}`}
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={expTargetStr}
+                            onChange={(e) =>
+                              setExpandedDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: { ...prev[item.id], userTargetPrice: e.target.value },
+                              }))
+                            }
+                            placeholder={`Target in ${currency}`}
+                            className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label
+                            htmlFor={`watchlist-note-${item.id}`}
+                            className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                          >
+                            Remarks
+                          </label>
+                          <input
+                            id={`watchlist-note-${item.id}`}
+                            type="text"
+                            value={expNotesStr}
+                            onChange={(e) =>
+                              setExpandedDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: { ...prev[item.id], notes: e.target.value },
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && hasExpChanges) {
+                                e.preventDefault();
+                                void saveExpandedFields(item);
+                              }
+                            }}
+                            placeholder="Add thesis, entry plan, valuation notes..."
+                            className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex justify-end">
+                          <button
+                            type="button"
+                            disabled={isSavingExpanded || !hasExpChanges}
+                            onClick={() => void saveExpandedFields(item)}
+                            className="w-full rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {isSavingExpanded ? 'Saving...' : 'Save'}
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <div className="space-y-6">
@@ -871,34 +2068,72 @@ export function WatchlistView({
         )}
       </section>
 
-      {/* Main Watchlist Table */}
+      {/* Watchlist Filter Bar & Sector Sections */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
-        <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
-            {(
-              [
-                { id: 'ALL', label: `All (${items.length})` },
-                { id: 'STOCK', label: `Stocks (${counts.stocks})` },
-                { id: 'ETF', label: `ETFs (${counts.etfs})` },
-                { id: 'MUTUAL_FUND', label: `Mutual Funds (${counts.funds})` },
-              ] as Array<{ id: FilterTab; label: string }>
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilterTab(tab.id)}
-                className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  filterTab === tab.id
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+        <div className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+              {(
+                [
+                  { id: 'ALL', label: `All (${items.length})` },
+                  { id: 'STOCK', label: `Stocks (${counts.stocks})` },
+                  { id: 'ETF', label: `ETFs (${counts.etfs})` },
+                  { id: 'MUTUAL_FUND', label: `Mutual Funds (${counts.funds})` },
+                ] as Array<{ id: FilterTab; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterTab(tab.id)}
+                  className={`rounded px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    filterTab === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {items.length > 0 && (
+              <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setGroupBySector(true)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    groupBySector
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  By Sector ({sectorSections.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupBySector(false)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    !groupBySector
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  All Together
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {groupBySector && sectorSections.length > 1 && (
+              <button
+                type="button"
+                onClick={handleToggleAllSectors}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                {allSectorsCollapsed ? 'Expand All' : 'Collapse All'}
+              </button>
+            )}
             <ColumnOrderMenu
               columns={WATCHLIST_COLUMNS}
               columnOrder={columnOrder}
@@ -913,15 +2148,32 @@ export function WatchlistView({
                 type="text"
                 value={tableFilter}
                 onChange={(e) => setTableFilter(e.target.value)}
-                placeholder="Filter watchlist..."
-                className="w-48 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                placeholder="Filter ticker, name, sector..."
+                className="w-52 rounded-md border border-slate-300 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               />
             </div>
           </div>
         </div>
 
+        {groupBySector && sectorSections.length > 1 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-slate-200 px-5 py-2.5 text-xs dark:border-slate-800">
+            <span className="font-medium text-slate-500 dark:text-slate-400">Sectors:</span>
+            {sectorSections.map((sec) => (
+              <button
+                key={sec.sector}
+                type="button"
+                onClick={() => jumpToSector(sec.sector, sec.anchorId)}
+                className="inline-flex items-baseline gap-1 font-medium text-slate-700 transition-colors hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 whitespace-nowrap"
+              >
+                <span>{sec.sector}</span>
+                <span className="font-mono text-[11px] text-slate-400">({sec.rows.length})</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {items.length === 0 ? (
-          <div className="px-5 py-14 text-center">
+          <div className="border-t border-slate-200 px-5 py-14 text-center dark:border-slate-800">
             <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
               Your watchlist is empty
             </p>
@@ -945,1003 +2197,67 @@ export function WatchlistView({
             </div>
           </div>
         ) : rows.length === 0 ? (
-          <div className="px-5 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+          <div className="border-t border-slate-200 px-5 py-12 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
             No watchlist entries match your active filter.
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  {columnOrder.map((rawColId, colIdx) => {
-                    const colId = rawColId as WatchlistColumnId;
-                    const pad =
-                      colIdx === 0
-                        ? 'pl-5 pr-3'
-                        : colIdx === columnOrder.length - 1
-                          ? 'pl-3 pr-5'
-                          : 'px-3';
-                    const isDragging = draggedColId === colId;
-                    const isDragOver = dragOverColId === colId && draggedColId !== colId;
-                    const dragClass = isDragging
-                      ? 'opacity-40'
-                      : isDragOver
-                        ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-l-blue-500'
-                        : '';
-
-                    const headerContent = (() => {
-                      switch (colId) {
-                        case 'name':
-                          return (
-                            <button type="button" onClick={() => handleSort('name')} className="hover:text-slate-900 dark:hover:text-white">
-                              Instrument {renderSortIcon('name')}
-                            </button>
-                          );
-                        case 'price':
-                          return (
-                            <button type="button" onClick={() => handleSort('price')} className="hover:text-slate-900 dark:hover:text-white">
-                              Live Price {renderSortIcon('price')}
-                            </button>
-                          );
-                        case 'analystTargetPrice':
-                          return (
-                            <button type="button" onClick={() => handleSort('analystTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
-                              Analyst Target {renderSortIcon('analystTargetPrice')}
-                            </button>
-                          );
-                        case 'analystUpside':
-                          return (
-                            <button type="button" onClick={() => handleSort('analystUpside')} className="hover:text-slate-900 dark:hover:text-white">
-                              Analyst Upside {renderSortIcon('analystUpside')}
-                            </button>
-                          );
-                        case 'userTargetPrice':
-                          return (
-                            <button type="button" onClick={() => handleSort('userTargetPrice')} className="hover:text-slate-900 dark:hover:text-white">
-                              User Target {renderSortIcon('userTargetPrice')}
-                            </button>
-                          );
-                        case 'sma50':
-                          return (
-                            <button type="button" onClick={() => handleSort('sma50')} className="hover:text-slate-900 dark:hover:text-white">
-                              SMA50 {renderSortIcon('sma50')}
-                            </button>
-                          );
-                        case 'sma200':
-                          return (
-                            <button type="button" onClick={() => handleSort('sma200')} className="hover:text-slate-900 dark:hover:text-white">
-                              SMA200 {renderSortIcon('sma200')}
-                            </button>
-                          );
-                        case 'rsi14':
-                          return (
-                            <button type="button" onClick={() => handleSort('rsi14')} className="hover:text-slate-900 dark:hover:text-white">
-                              RSI14 {renderSortIcon('rsi14')}
-                            </button>
-                          );
-                        case 'pe':
-                          return (
-                            <button type="button" onClick={() => handleSort('pe')} className="hover:text-slate-900 dark:hover:text-white">
-                              P/E {renderSortIcon('pe')}
-                            </button>
-                          );
-                        case 'customPe':
-                          return (
-                            <button type="button" onClick={() => handleSort('customPe')} className="hover:text-slate-900 dark:hover:text-white">
-                              Avg / Med P/E {renderSortIcon('customPe')}
-                            </button>
-                          );
-                        case 'netDebt':
-                          return (
-                            <button type="button" onClick={() => handleSort('netDebt')} className="hover:text-slate-900 dark:hover:text-white">
-                              Net Debt {renderSortIcon('netDebt')}
-                            </button>
-                          );
-                        case 'debtToEbitda':
-                          return (
-                            <button type="button" onClick={() => handleSort('debtToEbitda')} className="hover:text-slate-900 dark:hover:text-white">
-                              Debt/EBITDA {renderSortIcon('debtToEbitda')}
-                            </button>
-                          );
-                        case 'notes':
-                          return 'Remarks';
-                        case 'actions':
-                          return 'Actions';
-                      }
-                    })();
-
-                    const alignClass =
-                      colId === 'name' || colId === 'notes' ? 'text-left' : 'text-right';
-
-                    return (
-                      <th
-                        key={colId}
-                        {...getHeaderDragProps(colId)}
-                        title="Drag column header to reorder"
-                        className={`${pad} py-3 ${alignClass} font-medium whitespace-nowrap cursor-grab active:cursor-grabbing select-none transition-colors ${dragClass}`}
-                      >
-                        {headerContent}
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {rows.map(({ item, m, displayName }) => {
-                  const sym = item.ticker.toUpperCase();
-                  const verifiedMetricCur = m && m.source !== 'fallback' ? m.currency : undefined;
-                  const currency = inferCurrencyFromTicker(sym, verifiedMetricCur || item.currency);
-                  const finCurrency = m?.financialCurrency || currency;
-                  const isExpanded = expandedTicker === sym;
-                  const isLoadingRow = loadingMetrics && !m;
-
-                  const peTitle =
-                    m && (m.trailingPE !== null || m.forwardPE !== null)
-                      ? `Trailing P/E: ${m.trailingPE ?? 'N/A'} · Forward P/E: ${m.forwardPE ?? 'N/A'}`
-                      : 'P/E ratio unavailable';
-                  const hasCustomPe = typeof item.customPe === 'number' && Number.isFinite(item.customPe);
-                  const customPeVal = hasCustomPe ? item.customPe! : null;
-                  const histPeHint = m?.medianPe ?? m?.avgPe ?? null;
-                  const customPeTitle = [
-                    hasCustomPe ? `Your Avg/Med P/E: ${customPeVal!.toFixed(2)}` : 'Click to set your own Avg / Med P/E',
-                    m && (m.medianPe !== null || m.avgPe !== null)
-                      ? `Market ref — Median: ${m.medianPe !== null ? m.medianPe.toFixed(1) : 'N/A'} · Avg: ${m.avgPe !== null ? m.avgPe.toFixed(1) : 'N/A'}`
-                      : '',
-                    m?.peHistory && m.peHistory.length > 0
-                      ? `Annual P/E: ${m.peHistory.map((h) => `${h.year}: ${h.pe.toFixed(1)}`).join(' · ')}`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join('\n');
-
-                  const analystTarget = m?.analystTargetPrice ?? null;
-                  const analystDiffPct =
-                    analystTarget !== null && m && m.price > 0
-                      ? ((analystTarget - m.price) / m.price) * 100
-                      : null;
-                  const analystDiffAmt =
-                    analystTarget !== null && m && m.price > 0
-                      ? analystTarget - m.price
-                      : null;
-                  const analystUpsideTitle =
-                    analystDiffPct !== null && analystDiffAmt !== null
-                      ? `Upside / Downside vs Live Price: ${formatPercent(analystDiffPct)} (${formatSignedCurrency(analystDiffAmt, currency)})`
-                      : 'Analyst target upside/downside unavailable for this instrument';
-                  const analystTitle =
-                    analystTarget !== null
-                      ? [
-                          `Mean Target: ${formatCurrency(analystTarget, currency)}`,
-                          m?.analystTargetMedian !== null && m?.analystTargetMedian !== undefined
-                            ? `Median Target: ${formatCurrency(m.analystTargetMedian, currency)}`
-                            : '',
-                          m?.analystTargetLow !== null &&
-                          m?.analystTargetHigh !== null &&
-                          m?.analystTargetLow !== undefined &&
-                          m?.analystTargetHigh !== undefined
-                            ? `Range: ${formatCurrency(m.analystTargetLow, currency)} – ${formatCurrency(m.analystTargetHigh, currency)}`
-                            : '',
-                          m?.analystCount ? `Analysts: ${m.analystCount}` : '',
-                          m?.recommendationKey ? `Consensus: ${m.recommendationKey.toUpperCase()}` : '',
-                        ]
-                          .filter(Boolean)
-                          .join('\n')
-                      : 'Analyst target price unavailable for this instrument';
-
-                  const livePrice = m && m.price > 0 ? m.price : null;
-                  const hasSma50 = m?.sma50 !== null && m?.sma50 !== undefined;
-                  const hasSma200 = m?.sma200 !== null && m?.sma200 !== undefined;
-                  const belowSma50 = livePrice !== null && hasSma50 && livePrice < m!.sma50!;
-                  const belowSma200 = livePrice !== null && hasSma200 && livePrice < m!.sma200!;
-                  const belowBothSma = belowSma50 && belowSma200;
-
-                  const smaLightGreen =
-                    'bg-emerald-100/85 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300';
-                  const smaBrightGreen =
-                    'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950 font-semibold';
-
-                  const sma50BgClass = belowBothSma
-                    ? smaBrightGreen
-                    : belowSma50
-                      ? smaLightGreen
-                      : 'text-slate-800 dark:text-slate-200';
-                  const sma200BgClass = belowBothSma
-                    ? smaBrightGreen
-                    : belowSma200
-                      ? smaLightGreen
-                      : 'text-slate-800 dark:text-slate-200';
-
-                  const sma50Title = belowBothSma
-                    ? 'Live price is below both SMA50 and SMA200'
-                    : belowSma50
-                      ? 'Live price is below SMA50'
-                      : undefined;
-                  const sma200Title = belowBothSma
-                    ? 'Live price is below both SMA50 and SMA200'
-                    : belowSma200
-                      ? 'Live price is below SMA200'
-                      : undefined;
-
-                  const hasUserTarget =
-                    typeof item.userTargetPrice === 'number' && Number.isFinite(item.userTargetPrice);
-                  const userTargetVal = hasUserTarget ? item.userTargetPrice! : null;
-                  const userTargetDiffPct =
-                    userTargetVal !== null && m && m.price > 0
-                      ? ((userTargetVal - m.price) / m.price) * 100
-                      : null;
-
-                  const isEditingCustomPe = editingCell?.id === item.id && editingCell.field === 'customPe';
-                  const isEditingUserTarget =
-                    editingCell?.id === item.id && editingCell.field === 'userTargetPrice';
-                  const isEditingNote = editingCell?.id === item.id && editingCell.field === 'notes';
-                  const isSavingCustomPe = savingCellKey === `${item.id}:customPe`;
-                  const isSavingUserTarget = savingCellKey === `${item.id}:userTargetPrice`;
-                  const isSavingNote = savingCellKey === `${item.id}:notes`;
-                  const isSavingExpanded = savingCellKey === `${item.id}:expanded`;
-
-                  const netDebtTitle =
-                    m && m.totalDebt !== null && m.totalCash !== null
-                      ? `Total Debt: ${formatCompactMoney(m.totalDebt, finCurrency)} · Cash: ${formatCompactMoney(m.totalCash, finCurrency)} · Net Debt: ${formatCompactMoney(m.netDebt, finCurrency)}`
-                      : 'Balance sheet data unavailable (typical for ETFs & mutual funds)';
-                  const debtEbitdaTitle =
-                    m && m.debtToEbitda !== null
-                      ? `Total Debt / EBITDA: ${m.debtToEbitda.toFixed(2)}x · Net Debt / EBITDA: ${m.netDebtToEbitda !== null ? `${m.netDebtToEbitda.toFixed(2)}x` : 'N/A'} · EBITDA: ${formatCompactMoney(m.ebitda, finCurrency)}`
-                      : 'Debt/EBITDA unavailable (typical for ETFs, mutual funds, or negative EBITDA)';
-
-                  const expDraft = expandedDrafts[item.id];
-                  const expPeStr =
-                    expDraft?.customPe !== undefined
-                      ? expDraft.customPe
-                      : hasCustomPe
-                        ? String(customPeVal)
-                        : '';
-                  const expTargetStr =
-                    expDraft?.userTargetPrice !== undefined
-                      ? expDraft.userTargetPrice
-                      : hasUserTarget
-                        ? String(userTargetVal)
-                        : '';
-                  const expNotesStr = expDraft?.notes !== undefined ? expDraft.notes : item.notes || '';
-                  const hasExpChanges = Boolean(
-                    expDraft &&
-                      (expPeStr !== (hasCustomPe ? String(customPeVal) : '') ||
-                        expTargetStr !== (hasUserTarget ? String(userTargetVal) : '') ||
-                        expNotesStr !== (item.notes || ''))
-                  );
-
-                  const renderCell = (colId: WatchlistColumnId, pad: string) => {
-                    switch (colId) {
-                      case 'name':
-                        return (
-                          <td key={colId} className={`${pad} py-3`}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isExpanded) {
-                                  setExpandedTicker(null);
-                                  return;
-                                }
-                                const symTrades = trades.filter((t) => t.ticker.toUpperCase() === sym);
-                                if (symTrades.length > 0) {
-                                  const earliest = symTrades.map((t) => t.date).filter(Boolean).sort()[0];
-                                  if (earliest) {
-                                    const ageDays = (Date.now() - Date.parse(`${earliest}T00:00:00Z`)) / 86_400_000;
-                                    if (ageDays > 365) setChartRange('5y');
-                                    else if (ageDays > 180) setChartRange('1y');
-                                  }
-                                }
-                                setExpandedTicker(sym);
-                              }}
-                              className="flex items-center gap-2 text-left group"
-                            >
-                              <span className="text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
-                                {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" />
-                                )}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="max-w-[200px] truncate text-xs font-semibold text-slate-900 dark:text-white">
-                                  {displayName}
-                                </div>
-                                <div className="font-mono text-[10px] text-slate-400">
-                                  {sym} · {assetTypeLabel(item.assetType)} · {currency}
-                                </div>
-                              </div>
-                            </button>
-                          </td>
-                        );
-                      case 'price':
-                        return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m ? (
-                              <>
-                                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                                  {formatCurrency(m.price, currency)}
-                                </div>
-                                <div
-                                  className={`text-[10px] ${
-                                    m.changePercent >= 0
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {formatPercent(m.changePercent)}
-                                </div>
-                              </>
-                            ) : (
-                              <span className="text-xs text-slate-400">—</span>
-                            )}
-                          </td>
-                        );
-                      case 'analystTargetPrice':
-                        return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`} title={analystTitle}>
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-16 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : analystTarget !== null ? (
-                              <span className="text-xs text-slate-800 dark:text-slate-200">
-                                {formatCurrency(analystTarget, currency)}
-                              </span>
-                            ) : (
-                              <span className="text-xs text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'analystUpside':
-                        return (
-                          <td
-                            key={colId}
-                            className={`${pad} py-3 text-right font-mono tabular-nums whitespace-nowrap`}
-                            title={analystUpsideTitle}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : analystDiffPct !== null ? (
-                              <span
-                                className={`text-xs font-semibold ${
-                                  analystDiffPct >= 0
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }`}
-                              >
-                                {formatPercent(analystDiffPct)}
-                              </span>
-                            ) : (
-                              <span className="text-xs text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'userTargetPrice':
-                        return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
-                            {isEditingUserTarget ? (
-                              <div className="flex items-center justify-end gap-1">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  autoFocus
-                                  value={cellDraft}
-                                  disabled={isSavingUserTarget}
-                                  onChange={(e) => setCellDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void saveInlineField(item.id, 'userTargetPrice', cellDraft);
-                                    } else if (e.key === 'Escape') {
-                                      cancelInlineEdit();
-                                    }
-                                  }}
-                                  placeholder="Target"
-                                  className="w-20 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isSavingUserTarget}
-                                  onClick={() => void saveInlineField(item.id, 'userTargetPrice', cellDraft)}
-                                  aria-label="Save user target price"
-                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSavingUserTarget}
-                                  onClick={cancelInlineEdit}
-                                  aria-label="Cancel edit"
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(item, 'userTargetPrice')}
-                                title={
-                                  hasUserTarget
-                                    ? `Your Target: ${formatCurrency(userTargetVal!, currency)} (click to edit)`
-                                    : 'Click to set your own target price'
-                                }
-                                className="group/cell ml-auto block text-right"
-                              >
-                                {hasUserTarget ? (
-                                  <>
-                                    <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-white">
-                                      <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
-                                      <span>{formatCurrency(userTargetVal!, currency)}</span>
-                                    </div>
-                                    {userTargetDiffPct !== null && (
-                                      <div
-                                        className={`text-[10px] ${
-                                          userTargetDiffPct >= 0
-                                            ? 'text-emerald-600 dark:text-emerald-400'
-                                            : 'text-rose-600 dark:text-rose-400'
-                                        }`}
-                                      >
-                                        {formatPercent(userTargetDiffPct)}
-                                      </div>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
-                                    Set target
-                                    <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
-                                  </span>
-                                )}
-                              </button>
-                            )}
-                          </td>
-                        );
-                      case 'sma50':
-                        return (
-                          <td
-                            key={colId}
-                            title={sma50Title}
-                            className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
-                              hasSma50 && !isLoadingRow ? sma50BgClass : ''
-                            }`}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : hasSma50 ? (
-                              <span className="text-xs">
-                                {formatCurrency(m!.sma50!, currency)}
-                              </span>
-                            ) : (
-                              <span className="text-xs text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'sma200':
-                        return (
-                          <td
-                            key={colId}
-                            title={sma200Title}
-                            className={`${pad} py-3 text-right font-mono tabular-nums transition-colors ${
-                              hasSma200 && !isLoadingRow ? sma200BgClass : ''
-                            }`}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : hasSma200 ? (
-                              <span className="text-xs">
-                                {formatCurrency(m!.sma200!, currency)}
-                              </span>
-                            ) : (
-                              <span className="text-xs text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'rsi14':
-                        return (
-                          <td key={colId} className={`${pad} py-3 text-right font-mono tabular-nums`}>
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
-                              <span
-                                className={`text-xs ${
-                                  m.rsi14 >= 70
-                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                    : m.rsi14 <= 30
-                                      ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                                      : 'text-slate-700 dark:text-slate-300'
-                                }`}
-                              >
-                                {m.rsi14.toFixed(1)}
-                              </span>
-                            ) : (
-                              <span className="text-xs text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'pe':
-                        return (
-                          <td
-                            key={colId}
-                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300`}
-                            title={peTitle}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.pe !== null && m?.pe !== undefined ? (
-                              m.pe.toFixed(2)
-                            ) : (
-                              <span className="text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'customPe':
-                        return (
-                          <td
-                            key={colId}
-                            className={`${pad} py-3 text-right font-mono tabular-nums`}
-                            title={customPeTitle}
-                          >
-                            {isEditingCustomPe ? (
-                              <div className="flex items-center justify-end gap-1">
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  autoFocus
-                                  value={cellDraft}
-                                  disabled={isSavingCustomPe}
-                                  onChange={(e) => setCellDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void saveInlineField(item.id, 'customPe', cellDraft);
-                                    } else if (e.key === 'Escape') {
-                                      cancelInlineEdit();
-                                    }
-                                  }}
-                                  placeholder="P/E"
-                                  className="w-16 rounded border border-blue-500 bg-white px-1.5 py-0.5 text-right text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isSavingCustomPe}
-                                  onClick={() => void saveInlineField(item.id, 'customPe', cellDraft)}
-                                  aria-label="Save Avg/Med P/E"
-                                  className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSavingCustomPe}
-                                  onClick={cancelInlineEdit}
-                                  aria-label="Cancel edit"
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(item, 'customPe')}
-                                className="group/cell ml-auto block text-right"
-                              >
-                                {hasCustomPe ? (
-                                  <>
-                                    <div
-                                      className={`inline-flex items-center gap-1 text-xs font-medium ${
-                                        m?.pe !== null &&
-                                        m?.pe !== undefined &&
-                                        m.pe > 0 &&
-                                        m.pe < customPeVal! * 0.9
-                                          ? 'text-emerald-600 dark:text-emerald-400'
-                                          : m?.pe !== null &&
-                                              m?.pe !== undefined &&
-                                              m.pe > customPeVal! * 1.15
-                                            ? 'text-amber-600 dark:text-amber-400'
-                                            : 'text-slate-900 dark:text-white'
-                                      }`}
-                                    >
-                                      <Pencil className="h-2.5 w-2.5 text-slate-400 opacity-0 transition-opacity group-hover/cell:opacity-80" />
-                                      <span>{customPeVal!.toFixed(1)}</span>
-                                    </div>
-                                    {histPeHint !== null && (
-                                      <div className="text-[10px] text-slate-400">
-                                        Mkt {histPeHint.toFixed(1)}
-                                      </div>
-                                    )}
-                                  </>
-                                ) : (
-                                  <>
-                                    <div className="inline-flex items-center gap-1 font-sans text-xs text-slate-400 italic hover:text-slate-700 dark:hover:text-slate-200">
-                                      <span>Set P/E</span>
-                                      <Pencil className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover/cell:opacity-70" />
-                                    </div>
-                                    {histPeHint !== null && (
-                                      <div className="text-[10px] text-slate-400">
-                                        Auto {histPeHint.toFixed(1)}
-                                      </div>
-                                    )}
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </td>
-                        );
-                      case 'netDebt':
-                        return (
-                          <td
-                            key={colId}
-                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
-                            title={netDebtTitle}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-14 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.netDebt !== null && m?.netDebt !== undefined ? (
-                              <span
-                                className={
-                                  m.netDebt < 0
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-slate-700 dark:text-slate-300'
-                                }
-                              >
-                                {formatCompactMoney(m.netDebt, finCurrency)}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'debtToEbitda':
-                        return (
-                          <td
-                            key={colId}
-                            className={`${pad} py-3 text-right font-mono text-xs tabular-nums`}
-                            title={debtEbitdaTitle}
-                          >
-                            {isLoadingRow ? (
-                              <div className="ml-auto h-4 w-12 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-                            ) : m?.debtToEbitda !== null && m?.debtToEbitda !== undefined ? (
-                              <span
-                                className={
-                                  m.debtToEbitda >= 4.5
-                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                    : m.debtToEbitda >= 3
-                                      ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                      : 'text-slate-700 dark:text-slate-300'
-                                }
-                              >
-                                {m.debtToEbitda.toFixed(2)}x
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">N/A</span>
-                            )}
-                          </td>
-                        );
-                      case 'notes':
-                        return (
-                          <td key={colId} className={`${pad} py-3 max-w-[200px]`}>
-                            {isEditingNote ? (
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  value={cellDraft}
-                                  disabled={isSavingNote}
-                                  onChange={(e) => setCellDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      void saveInlineField(item.id, 'notes', cellDraft);
-                                    } else if (e.key === 'Escape') {
-                                      cancelInlineEdit();
-                                    }
-                                  }}
-                                  placeholder="Add remark..."
-                                  className="w-36 rounded border border-blue-500 bg-white px-2 py-1 text-xs text-slate-900 focus:outline-none dark:bg-slate-900 dark:text-slate-100"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={isSavingNote}
-                                  onClick={() => void saveInlineField(item.id, 'notes', cellDraft)}
-                                  aria-label="Save remark"
-                                  title="Save remark"
-                                  className="rounded p-1 text-emerald-600 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950/50"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSavingNote}
-                                  onClick={cancelInlineEdit}
-                                  aria-label="Cancel remark edit"
-                                  title="Cancel"
-                                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(item, 'notes')}
-                                title={item.notes || 'Click to add a remark'}
-                                className="group/note flex max-w-[180px] items-center gap-1.5 text-left text-xs text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-                              >
-                                {item.notes ? (
-                                  <span className="truncate">{item.notes}</span>
-                                ) : (
-                                  <span className="text-slate-400 italic">Add remark</span>
-                                )}
-                                <Pencil className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover/note:opacity-70" />
-                              </button>
-                            )}
-                          </td>
-                        );
-                      case 'actions':
-                        return (
-                          <td key={colId} className={`${pad} py-3 text-right`}>
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => onInspectTicker(sym)}
-                                title={`Open ${sym} in Market Trends`}
-                                aria-label={`Open ${sym} chart`}
-                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-blue-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-blue-400"
-                              >
-                                <TrendingUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onCreateAlertForTicker(sym)}
-                                title={`Create price alert for ${sym}`}
-                                aria-label={`Alert ${sym}`}
-                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-amber-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-amber-400"
-                              >
-                                <Bell className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onTradeTicker(sym, item.assetType)}
-                                title={`Log buy/sell for ${sym}`}
-                                aria-label={`Trade ${sym}`}
-                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (expandedTicker === sym) setExpandedTicker(null);
-                                  onRemoveItem(item.id);
-                                }}
-                                title={`Remove ${sym} from watchlist`}
-                                aria-label={`Remove ${sym}`}
-                                className="rounded p-1.5 text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        );
-                    }
-                  };
-
-                  return (
-                    <Fragment key={item.id}>
-                      <tr
-                        className={`transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40 ${
-                          isExpanded ? 'bg-slate-50/60 dark:bg-slate-900/50' : ''
-                        }`}
-                      >
-                        {columnOrder.map((rawColId, colIdx) => {
-                          const pad =
-                            colIdx === 0
-                              ? 'pl-5 pr-3'
-                              : colIdx === columnOrder.length - 1
-                                ? 'pl-3 pr-5'
-                                : 'px-3';
-                          return renderCell(rawColId as WatchlistColumnId, pad);
-                        })}
-                      </tr>
-
-                      {isExpanded && (
-                        <tr>
-                          <td
-                            colSpan={columnOrder.length}
-                            className="border-t border-slate-200 bg-slate-50/70 px-5 py-4 dark:border-slate-800 dark:bg-[#050507]"
-                          >
-                            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                              <div className="flex flex-wrap items-center gap-4 text-xs">
-                                <span className="font-semibold text-slate-900 dark:text-white">
-                                  {displayName} ({sym})
-                                </span>
-                                {analystTarget !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Analyst Target: {formatCurrency(analystTarget, currency)}
-                                    {m?.analystCount ? ` (${m.analystCount} analysts` : ''}
-                                    {m?.recommendationKey
-                                      ? `${m?.analystCount ? ' · ' : ' ('}${m.recommendationKey.toUpperCase()})`
-                                      : m?.analystCount
-                                        ? ')'
-                                        : ''}
-                                  </span>
-                                )}
-                                {m && m.medianPe !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Mkt Med P/E: {m.medianPe.toFixed(2)}
-                                    {m.avgPe !== null ? ` · Avg: ${m.avgPe.toFixed(2)}` : ''}
-                                  </span>
-                                )}
-                                {m && m.totalDebt !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Total Debt: {formatCompactMoney(m.totalDebt, finCurrency)}
-                                  </span>
-                                )}
-                                {m && m.totalCash !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Cash: {formatCompactMoney(m.totalCash, finCurrency)}
-                                  </span>
-                                )}
-                                {m && m.ebitda !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    EBITDA: {formatCompactMoney(m.ebitda, finCurrency)}
-                                  </span>
-                                )}
-                                {m && m.netDebtToEbitda !== null && (
-                                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                    Net Debt/EBITDA: {m.netDebtToEbitda.toFixed(2)}x
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1 rounded-md bg-slate-200/70 p-0.5 dark:bg-slate-900">
-                                {CHART_RANGES.map((r) => (
-                                  <button
-                                    key={r.value}
-                                    type="button"
-                                    onClick={() => setChartRange(r.value)}
-                                    className={`rounded px-2.5 py-1 font-mono text-[11px] font-medium transition-colors ${
-                                      chartRange === r.value
-                                        ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                                    }`}
-                                  >
-                                    {r.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {m?.peHistory && m.peHistory.length > 0 && (
-                              <div className="mb-3 flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                <span className="font-sans font-medium text-slate-600 dark:text-slate-300">
-                                  Annual P/E reference:
-                                </span>
-                                {m.peHistory.map((h) => (
-                                  <span key={h.year}>
-                                    {h.year}: <span className="text-slate-800 dark:text-slate-200">{h.pe.toFixed(1)}</span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-
-                            {loadingChart ? (
-                              <div className="h-[260px] animate-pulse rounded-md bg-slate-200/60 dark:bg-slate-900" />
-                            ) : chartData && chartData.points.length > 0 ? (
-                              <StockTechnicalChart
-                                chartData={chartData}
-                                trades={trades.filter((t) => t.ticker.toUpperCase() === sym)}
-                                holding={holdings.find((h) => h.ticker.toUpperCase() === sym)}
-                                darkMode={darkMode}
-                                priceHeight={240}
-                                showVolume={false}
-                                showRsiPanel
-                                showMacdPanel={false}
-                                onRequestRange={setChartRange}
-                              />
-                            ) : (
-                              <div className="rounded-md border border-slate-200 py-10 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                                Historical chart data unavailable for {sym}.
-                              </div>
-                            )}
-
-                            <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-12 sm:items-end dark:border-slate-800">
-                              <div className="sm:col-span-2">
-                                <label
-                                  htmlFor={`watchlist-pe-${item.id}`}
-                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                                >
-                                  Avg / Med P/E
-                                </label>
-                                <input
-                                  id={`watchlist-pe-${item.id}`}
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
-                                  value={expPeStr}
-                                  onChange={(e) =>
-                                    setExpandedDrafts((prev) => ({
-                                      ...prev,
-                                      [item.id]: { ...prev[item.id], customPe: e.target.value },
-                                    }))
-                                  }
-                                  placeholder="e.g. 22.5"
-                                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                              <div className="sm:col-span-3">
-                                <label
-                                  htmlFor={`watchlist-target-${item.id}`}
-                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                                >
-                                  User Target ({currency})
-                                </label>
-                                <input
-                                  id={`watchlist-target-${item.id}`}
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  value={expTargetStr}
-                                  onChange={(e) =>
-                                    setExpandedDrafts((prev) => ({
-                                      ...prev,
-                                      [item.id]: { ...prev[item.id], userTargetPrice: e.target.value },
-                                    }))
-                                  }
-                                  placeholder={`Target in ${currency}`}
-                                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                              <div className="sm:col-span-5">
-                                <label
-                                  htmlFor={`watchlist-note-${item.id}`}
-                                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                                >
-                                  Remarks
-                                </label>
-                                <input
-                                  id={`watchlist-note-${item.id}`}
-                                  type="text"
-                                  value={expNotesStr}
-                                  onChange={(e) =>
-                                    setExpandedDrafts((prev) => ({
-                                      ...prev,
-                                      [item.id]: { ...prev[item.id], notes: e.target.value },
-                                    }))
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' && hasExpChanges) {
-                                      e.preventDefault();
-                                      void saveExpandedFields(item);
-                                    }
-                                  }}
-                                  placeholder="Add thesis, entry plan, valuation notes..."
-                                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                              <div className="sm:col-span-2 flex justify-end">
-                                <button
-                                  type="button"
-                                  disabled={isSavingExpanded || !hasExpChanges}
-                                  onClick={() => void saveExpandedFields(item)}
-                                  className="w-full rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-                                >
-                                  {isSavingExpanded ? 'Saving...' : 'Save'}
-                                </button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+        ) : !groupBySector ? (
+          <div className="border-t border-slate-200 dark:border-slate-800">
+            {renderWatchlistTable(rows)}
           </div>
-        )}
+        ) : null}
       </section>
+
+      {groupBySector &&
+        rows.length > 0 &&
+        sectorSections.map((sec) => {
+          const isCollapsed = Boolean(collapsedSectors[sec.sector]);
+          return (
+            <section
+              key={sec.sector}
+              id={sec.anchorId}
+              className="scroll-mt-4 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]"
+            >
+              <button
+                type="button"
+                onClick={() => toggleSectorCollapsed(sec.sector)}
+                aria-expanded={!isCollapsed}
+                className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3 text-left transition-colors hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:bg-slate-900"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="text-slate-400">
+                    {isCollapsed ? (
+                      <ChevronRight className="h-4 w-4" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4" />
+                    )}
+                  </span>
+                  <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                    {sec.sector}
+                  </h3>
+                  <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {sec.rows.length} {sec.rows.length === 1 ? 'instrument' : 'instruments'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {sec.belowBothCount > 0 && (
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      {sec.belowBothCount} below SMA50 & SMA200
+                    </span>
+                  )}
+                  {sec.belowOneSmaCount > 0 && (
+                    <span className="text-emerald-600 dark:text-emerald-300">
+                      {sec.belowOneSmaCount} below 1 SMA
+                    </span>
+                  )}
+                  {sec.avgPe !== null && <span>Avg P/E {sec.avgPe.toFixed(1)}</span>}
+                </div>
+              </button>
+
+              {!isCollapsed && renderWatchlistTable(sec.rows)}
+            </section>
+          );
+        })}
     </div>
   );
 }

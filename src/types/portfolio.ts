@@ -390,6 +390,7 @@ export interface WatchlistMetrics {
   debtToEbitda: number | null;
   netDebtToEbitda: number | null;
   financialCurrency: string | null;
+  sector?: string | null;
   fetchedAt: number;
   source: 'live' | 'snapshot' | 'fallback';
 }

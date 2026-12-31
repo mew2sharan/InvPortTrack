@@ -20,6 +20,7 @@ import {
   formatCompactVolume,
   formatCurrency,
   formatShares,
+  getRsi14HighlightClass,
 } from '../utils/portfolioMath';
 
 interface StockTechnicalChartProps {
@@ -277,23 +278,22 @@ export function StockTechnicalChart({
   }, [enrichedRows, showSma50, showSma200, showAvgLine, showTrades, holding, mappedMarkers, chartData.price]);
 
   const latestRsi = chartData.latestRsi14;
+  const rsiHighlightClass = getRsi14HighlightClass(latestRsi);
   const rsiStatus =
     latestRsi === null
       ? '—'
-      : latestRsi >= 70
-        ? 'Overbought'
-        : latestRsi <= 30
-          ? 'Oversold'
+      : latestRsi >= 65
+        ? 'High'
+        : latestRsi < 35
+          ? 'Low'
           : 'Neutral';
 
   const rsiStatusColor =
     latestRsi === null
       ? 'text-slate-400'
-      : latestRsi >= 70
-        ? 'text-rose-600 dark:text-rose-400'
-        : latestRsi <= 30
-          ? 'text-emerald-600 dark:text-emerald-400'
-          : 'text-sky-600 dark:text-sky-400';
+      : rsiHighlightClass
+        ? ''
+        : 'text-sky-600 dark:text-sky-400';
 
   return (
     <div>
@@ -341,13 +341,15 @@ export function StockTechnicalChart({
             onClick={() => setShowRsi((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
               showRsi
-                ? 'border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                ? rsiHighlightClass
+                  ? `border-transparent ${rsiHighlightClass}`
+                  : 'border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300'
                 : 'border-slate-200 text-slate-400 dark:border-slate-800 dark:text-slate-500'
             }`}
           >
             <span className="h-0.5 w-2.5 bg-sky-500" />
             <span>RSI14</span>
-            <span className={`tabular-nums font-semibold ${rsiStatusColor}`}>
+            <span className={`tabular-nums font-semibold ${showRsi && rsiHighlightClass ? '' : rsiStatusColor}`}>
               {latestRsi !== null ? `${latestRsi.toFixed(1)}` : '—'}
             </span>
           </button>
@@ -679,7 +681,11 @@ export function StockTechnicalChart({
             <span className="font-medium text-slate-500 dark:text-slate-400">
               RSI (14) · Relative Strength Index
             </span>
-            <span className={`font-mono font-medium tabular-nums ${rsiStatusColor}`}>
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono font-medium tabular-nums ${
+                rsiHighlightClass || rsiStatusColor
+              }`}
+            >
               {latestRsi !== null ? `${latestRsi.toFixed(1)} · ${rsiStatus}` : 'Insufficient bars'}
             </span>
           </div>

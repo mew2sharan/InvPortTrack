@@ -6,7 +6,7 @@ import {
   calculateAvanzaFee,
   resolveSecurityCurrency,
 } from '../utils/avanzaFees';
-import { formatCurrency, formatShares } from '../utils/portfolioMath';
+import { formatCurrency, formatShares, getRsi14HighlightClass } from '../utils/portfolioMath';
 import { getDisplayStockName } from '../utils/stockNameResolver';
 
 interface TransactionsViewProps {
@@ -289,14 +289,10 @@ export function TransactionsView({
                       {typeof t.pe === 'number' ? t.pe.toFixed(2) : '—'}
                     </td>
                     <td
-                      className={`px-3 py-3 text-right font-mono text-xs tabular-nums ${
+                      className={`px-3 py-3 text-right font-mono text-xs tabular-nums transition-colors ${
                         typeof t.rsi14 !== 'number'
                           ? 'text-slate-500 dark:text-slate-400'
-                          : t.rsi14 >= 70
-                            ? 'font-semibold text-rose-600 dark:text-rose-400'
-                            : t.rsi14 <= 30
-                              ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                              : 'text-slate-700 dark:text-slate-300'
+                          : getRsi14HighlightClass(t.rsi14) || 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {typeof t.rsi14 === 'number' ? t.rsi14.toFixed(1) : '—'}

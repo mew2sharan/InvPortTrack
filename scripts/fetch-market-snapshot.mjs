@@ -349,7 +349,7 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
       try {
         const url = `https://${host}/v10/finance/quoteSummary/${encodeURIComponent(
           symbol
-        )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory&crumb=${encodeURIComponent(
+        )}?modules=financialData,summaryDetail,defaultKeyStatistics,incomeStatementHistory,assetProfile&crumb=${encodeURIComponent(
           auth.crumb
         )}`;
         const res = await fetch(url, {
@@ -369,6 +369,9 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
   const fin = result?.financialData || {};
   const detail = result?.summaryDetail || {};
   const stats = result?.defaultKeyStatistics || {};
+  const profile = result?.assetProfile || {};
+  const sector =
+    typeof profile.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
   const incomeStatements = Array.isArray(result?.incomeStatementHistory?.incomeStatementHistory)
     ? result.incomeStatementHistory.incomeStatementHistory
     : [];
@@ -475,6 +478,7 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
 
   const pe = trailingPE ?? forwardPE ?? null;
   if (
+    sector === null &&
     pe === null &&
     analystTargetPrice === null &&
     netDebt === null &&
@@ -485,6 +489,7 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
   }
 
   return {
+    sector,
     sma50: fiftyRaw !== null ? round(fiftyRaw, 2) : null,
     sma200: twoHundredRaw !== null ? round(twoHundredRaw, 2) : null,
     pe,

@@ -20,7 +20,7 @@ import {
   inferCurrencyFromTicker,
   resolveSecurityCurrency,
 } from '../utils/avanzaFees';
-import { formatCurrency } from '../utils/portfolioMath';
+import { formatCurrency, getRsi14HighlightClass } from '../utils/portfolioMath';
 import {
   registerCanonicalStockName,
   resolveCanonicalStockName,
@@ -665,17 +665,25 @@ export function TradeModal({
                         : 'N/A'}
                   </span>
                 </div>
-                <div>
-                  <span className="text-slate-500 dark:text-slate-400">RSI14: </span>
+                <div
+                  className={`rounded px-1.5 py-0.5 transition-colors ${
+                    getRsi14HighlightClass(liveMetrics?.rsi14)
+                  }`}
+                >
+                  <span
+                    className={
+                      getRsi14HighlightClass(liveMetrics?.rsi14)
+                        ? 'opacity-80'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }
+                  >
+                    RSI14:{' '}
+                  </span>
                   <span
                     className={`font-semibold ${
-                      liveMetrics?.rsi14 === null || liveMetrics?.rsi14 === undefined
-                        ? 'text-slate-900 dark:text-slate-100'
-                        : liveMetrics.rsi14 >= 70
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : liveMetrics.rsi14 <= 30
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-slate-900 dark:text-slate-100'
+                      getRsi14HighlightClass(liveMetrics?.rsi14)
+                        ? ''
+                        : 'text-slate-900 dark:text-slate-100'
                     }`}
                   >
                     {liveMetrics?.rsi14 !== null && liveMetrics?.rsi14 !== undefined

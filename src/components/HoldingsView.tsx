@@ -33,6 +33,7 @@ import {
   formatPercent,
   formatShares,
   formatSignedCurrency,
+  getRsi14HighlightClass,
 } from '../utils/portfolioMath';
 import { ColumnDef, useColumnOrder } from '../hooks/useColumnOrder';
 import { ColumnOrderMenu } from './ColumnOrderMenu';
@@ -1469,31 +1470,27 @@ export function HoldingsView({
                                 )}
                               </td>
                             );
-                          case 'rsi14':
+                          case 'rsi14': {
+                            const rsiHighlightClass = getRsi14HighlightClass(m?.rsi14);
                             return (
                               <td
                                 key={colId}
-                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                                className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                  !isLoadingRow && rsiHighlightClass
+                                    ? rsiHighlightClass
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }`}
                               >
                                 {isLoadingRow ? (
                                   <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                                 ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
-                                  <span
-                                    className={`text-xs ${
-                                      m.rsi14 >= 70
-                                        ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                        : m.rsi14 <= 30
-                                          ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                                          : 'text-slate-700 dark:text-slate-300'
-                                    }`}
-                                  >
-                                    {m.rsi14.toFixed(1)}
-                                  </span>
+                                  <span className="text-xs">{m.rsi14.toFixed(1)}</span>
                                 ) : (
                                   <span className="text-xs text-slate-400">N/A</span>
                                 )}
                               </td>
                             );
+                          }
                           case 'weight':
                             return (
                               <td
@@ -2173,31 +2170,27 @@ export function HoldingsView({
                               )}
                             </td>
                           );
-                        case 'rsi14':
+                        case 'rsi14': {
+                          const rsiHighlightClass = getRsi14HighlightClass(m?.rsi14);
                           return (
                             <td
                               key={colId}
-                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap`}
+                              className={`${pad} py-3.5 text-right font-mono tabular-nums whitespace-nowrap transition-colors ${
+                                !isLoadingRow && rsiHighlightClass
+                                  ? rsiHighlightClass
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
                             >
                               {isLoadingRow ? (
                                 <div className="ml-auto h-4 w-10 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
                               ) : m?.rsi14 !== null && m?.rsi14 !== undefined ? (
-                                <span
-                                  className={`text-xs ${
-                                    m.rsi14 >= 70
-                                      ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                      : m.rsi14 <= 30
-                                        ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                                        : 'text-slate-700 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {m.rsi14.toFixed(1)}
-                                </span>
+                                <span className="text-xs">{m.rsi14.toFixed(1)}</span>
                               ) : (
                                 <span className="text-xs text-slate-400">N/A</span>
                               )}
                             </td>
                           );
+                        }
                         case 'weight':
                           return (
                             <td

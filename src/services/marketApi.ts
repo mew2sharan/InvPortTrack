@@ -89,6 +89,7 @@ interface SnapshotFundamentalsEntry {
   debtToEbitda: number | null;
   netDebtToEbitda: number | null;
   financialCurrency: string | null;
+  sector?: string | null;
 }
 
 interface SnapshotIndex {
@@ -790,6 +791,7 @@ export async function fetchWatchlistMetrics(
         debtToEbitda: m.debtToEbitda ?? sf.debtToEbitda ?? null,
         netDebtToEbitda: m.netDebtToEbitda ?? sf.netDebtToEbitda ?? null,
         financialCurrency: m.financialCurrency ?? sf.financialCurrency ?? null,
+        sector: m.sector ?? sf.sector ?? null,
       };
     });
   }
@@ -850,6 +852,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: sf?.debtToEbitda ?? null,
           netDebtToEbitda: sf?.netDebtToEbitda ?? null,
           financialCurrency: sf?.financialCurrency ?? null,
+          sector: sf?.sector ?? null,
           fetchedAt: snapshot?.updatedAt || now,
           source: 'snapshot',
         };
@@ -886,6 +889,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: sf?.debtToEbitda ?? null,
           netDebtToEbitda: sf?.netDebtToEbitda ?? null,
           financialCurrency: sf?.financialCurrency ?? null,
+          sector: sf?.sector ?? null,
           fetchedAt: snapshot?.updatedAt || now,
           source: 'snapshot',
         };
@@ -922,6 +926,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: null,
           netDebtToEbitda: null,
           financialCurrency: null,
+          sector: null,
           fetchedAt: now,
           source: 'fallback',
         };

@@ -838,61 +838,375 @@ export function formatTimeShort(timestamp: number): string {
 }
 
 const KNOWN_SECTORS: Record<string, string> = {
+  // US Mega-Cap & Popular Equities
   AAPL: 'Technology',
   MSFT: 'Technology',
   NVDA: 'Technology',
+  AMD: 'Technology',
+  INTC: 'Technology',
+  QCOM: 'Technology',
+  AVGO: 'Technology',
+  ASML: 'Technology',
+  ORCL: 'Technology',
+  CRM: 'Technology',
+  ADBE: 'Technology',
+  PLTR: 'Technology',
+  TSM: 'Technology',
+  PANW: 'Technology',
+  CRWD: 'Technology',
+  SNOW: 'Technology',
+  CSCO: 'Technology',
+  IBM: 'Technology',
+  SAP: 'Technology',
   GOOGL: 'Communication Services',
   GOOG: 'Communication Services',
-  AMZN: 'Consumer Cyclical',
   META: 'Communication Services',
+  NFLX: 'Communication Services',
+  DIS: 'Communication Services',
+  SPOT: 'Communication Services',
+  TMUS: 'Communication Services',
+  VZ: 'Communication Services',
+  T: 'Communication Services',
+  AMZN: 'Consumer Cyclical',
   TSLA: 'Consumer Cyclical',
-  BRK: 'Financial Services',
-  JPM: 'Financial Services',
-  JNJ: 'Healthcare',
-  XOM: 'Energy',
-  V: 'Financial Services',
-  PG: 'Consumer Defensive',
-  MA: 'Financial Services',
-  UNH: 'Healthcare',
   HD: 'Consumer Cyclical',
-  CVX: 'Energy',
-  MRK: 'Healthcare',
-  ABBV: 'Healthcare',
+  MCD: 'Consumer Cyclical',
+  NKE: 'Consumer Cyclical',
+  SBUX: 'Consumer Cyclical',
+  LOW: 'Consumer Cyclical',
+  BKNG: 'Consumer Cyclical',
+  RACE: 'Consumer Cyclical',
+  MC: 'Consumer Cyclical',
+  RMS: 'Consumer Cyclical',
+  PG: 'Consumer Defensive',
   PEP: 'Consumer Defensive',
   KO: 'Consumer Defensive',
   COST: 'Consumer Defensive',
   WMT: 'Consumer Defensive',
+  PM: 'Consumer Defensive',
+  NESN: 'Consumer Defensive',
+  OR: 'Consumer Defensive',
+  BRK: 'Financial Services',
+  'BRK-B': 'Financial Services',
+  'BRK-A': 'Financial Services',
+  JPM: 'Financial Services',
+  V: 'Financial Services',
+  MA: 'Financial Services',
   BAC: 'Financial Services',
-  NFLX: 'Communication Services',
-  DIS: 'Communication Services',
-  AMD: 'Technology',
-  INTC: 'Technology',
-  QCOM: 'Technology',
-  ASML: 'Technology',
-  VOLV: 'Industrials',
-  ERIC: 'Technology',
-  HM: 'Consumer Cyclical',
+  GS: 'Financial Services',
+  MS: 'Financial Services',
+  BLK: 'Financial Services',
+  WFC: 'Financial Services',
+  C: 'Financial Services',
+  AXP: 'Financial Services',
+  PYPL: 'Financial Services',
+  ENX: 'Financial Services',
+  JNJ: 'Healthcare',
+  UNH: 'Healthcare',
+  MRK: 'Healthcare',
+  ABBV: 'Healthcare',
+  LLY: 'Healthcare',
+  NVO: 'Healthcare',
+  AZN: 'Healthcare',
+  NOVN: 'Healthcare',
+  ROG: 'Healthcare',
+  PFE: 'Healthcare',
+  TMO: 'Healthcare',
+  DHR: 'Healthcare',
+  ISRG: 'Healthcare',
+  XOM: 'Energy',
+  CVX: 'Energy',
+  COP: 'Energy',
+  TTE: 'Energy',
+  SHEL: 'Energy',
+  BA: 'Industrials',
+  CAT: 'Industrials',
+  GE: 'Industrials',
+  HON: 'Industrials',
+  LMT: 'Industrials',
+  RTX: 'Industrials',
+  DE: 'Industrials',
+  UPS: 'Industrials',
+  AIR: 'Industrials',
+  LIN: 'Basic Materials',
+  FCX: 'Basic Materials',
+  NEM: 'Basic Materials',
+  NEE: 'Utilities',
+  SO: 'Utilities',
+  DUK: 'Utilities',
+  PLD: 'Real Estate',
+  AMT: 'Real Estate',
+  O: 'Real Estate',
+  // Swedish / Nordic Blue Chips
+  'INVE-B': 'Financial Services',
+  'INVE-A': 'Financial Services',
+  'INDU-A': 'Financial Services',
+  'INDU-C': 'Financial Services',
+  'LATO-B': 'Financial Services',
+  'KINV-B': 'Financial Services',
+  'LUND-B': 'Financial Services',
+  EQT: 'Financial Services',
+  'SEB-A': 'Financial Services',
+  'SHB-A': 'Financial Services',
+  'SWED-A': 'Financial Services',
+  'NDA-SE': 'Financial Services',
+  AVANZA: 'Financial Services',
+  AZA: 'Financial Services',
+  'VOLV-B': 'Industrials',
+  'VOLV-A': 'Industrials',
+  'ATCO-A': 'Industrials',
+  'ATCO-B': 'Industrials',
+  SAND: 'Industrials',
+  'ASSA-B': 'Industrials',
+  'SAAB-B': 'Industrials',
+  'SKF-B': 'Industrials',
+  ALFA: 'Industrials',
+  ABB: 'Industrials',
+  'NIBE-B': 'Industrials',
+  'SWEC-B': 'Industrials',
+  'SECU-B': 'Industrials',
+  'ERIC-B': 'Technology',
+  'HEX-B': 'Technology',
+  'HEXA-B': 'Technology',
+  'NOVO-B': 'Healthcare',
+  'GETI-B': 'Healthcare',
+  'HM-B': 'Consumer Cyclical',
+  'VOLCAR-B': 'Consumer Cyclical',
+  'ELUX-B': 'Consumer Cyclical',
+  EVO: 'Consumer Cyclical',
+  'ESSITY-B': 'Consumer Defensive',
+  'SCA-B': 'Basic Materials',
+  BOL: 'Basic Materials',
+  TELIA: 'Communication Services',
+  'TEL2-B': 'Communication Services',
+  // ETFs, Commodities & Digital Assets
+  GBSE: 'Commodities',
+  GLD: 'Commodities',
+  SLV: 'Commodities',
+  IAU: 'Commodities',
+  'GC=F': 'Commodities',
+  SPY: 'ETFs & Index Funds',
+  QQQ: 'ETFs & Index Funds',
+  VOO: 'ETFs & Index Funds',
+  VTI: 'ETFs & Index Funds',
+  SCHD: 'ETFs & Index Funds',
+  XACTHDIV: 'ETFs & Index Funds',
+  'BTC-USD': 'Digital Assets',
+  'ETH-USD': 'Digital Assets',
 };
 
-export function inferSectorForTicker(ticker: string, name = ''): string {
-  const clean = ticker.toUpperCase().replace(/\.(ST|AS|HE|CO|OL|L|DE|PA|TO|V)$/, '');
-  if (KNOWN_SECTORS[clean]) return KNOWN_SECTORS[clean];
-  const n = name.toLowerCase();
-  if (n.includes('bank') || n.includes('financial') || n.includes('capital') || n.includes('insurance') || n.includes('invest')) return 'Financial Services';
-  if (n.includes('pharma') || n.includes('health') || n.includes('bio') || n.includes('med')) return 'Healthcare';
-  if (n.includes('tech') || n.includes('software') || n.includes('semi') || n.includes('system') || n.includes('digital')) return 'Technology';
-  if (n.includes('energy') || n.includes('oil') || n.includes('gas') || n.includes('petro')) return 'Energy';
-  if (n.includes('telecom') || n.includes('media') || n.includes('communication')) return 'Communication Services';
-  if (n.includes('retail') || n.includes('motors') || n.includes('auto') || n.includes('hotel') || n.includes('restaurant')) return 'Consumer Cyclical';
-  if (n.includes('food') || n.includes('bev') || n.includes('goods') || n.includes('store')) return 'Consumer Defensive';
-  if (n.includes('industrial') || n.includes('machinery') || n.includes('logistics') || n.includes('aerospace')) return 'Industrials';
-  if (n.includes('utility') || n.includes('power') || n.includes('water') || n.includes('electric')) return 'Utilities';
-  if (n.includes('reit') || n.includes('estate') || n.includes('property')) return 'Real Estate';
+export const WATCHLIST_SECTOR_OPTIONS: readonly string[] = [
+  'Technology',
+  'Healthcare',
+  'Financial Services',
+  'Industrials',
+  'Consumer Cyclical',
+  'Consumer Defensive',
+  'Communication Services',
+  'Energy',
+  'Basic Materials',
+  'Utilities',
+  'Real Estate',
+  'Commodities',
+  'ETFs & Index Funds',
+  'Mutual Funds',
+  'Digital Assets',
+  'Other',
+];
 
-  const sectors = ['Technology', 'Financial Services', 'Healthcare', 'Consumer Cyclical', 'Industrials', 'Communication Services', 'Consumer Defensive', 'Energy'];
-  let sum = 0;
-  for (let i = 0; i < clean.length; i++) sum += clean.charCodeAt(i);
-  return sectors[sum % sectors.length];
+function stripExchangeSuffix(ticker: string): string {
+  return ticker
+    .trim()
+    .toUpperCase()
+    .replace(/\.(ST|AS|HE|CO|OL|L|IL|DE|F|PA|MI|MC|BR|VI|IR|LS|TO|V|CN|SW|S|NS|BO|T|HK|AX|SI)$/i, '');
+}
+
+function matchSectorByKeywords(name: string): string | null {
+  const n = name.toLowerCase();
+  if (!n) return null;
+  if (
+    n.includes('physical gold') ||
+    n.includes('gold ') ||
+    n.includes('silver') ||
+    n.includes('commodity') ||
+    n.includes('råvara') ||
+    n.includes('guld')
+  ) {
+    return 'Commodities';
+  }
+  if (
+    n.includes('reit') ||
+    n.includes('real estate') ||
+    n.includes('fastighet') ||
+    n.includes('property') ||
+    n.includes('properties')
+  ) {
+    return 'Real Estate';
+  }
+  if (
+    n.includes('pharma') ||
+    n.includes('health') ||
+    n.includes('biotech') ||
+    n.includes('bio') ||
+    n.includes('medical') ||
+    n.includes('läkemedel') ||
+    n.includes('hälsa') ||
+    n.includes('astrazeneca') ||
+    n.includes('novo nordisk')
+  ) {
+    return 'Healthcare';
+  }
+  if (
+    n.includes('bank') ||
+    n.includes('financial') ||
+    n.includes('capital') ||
+    n.includes('insurance') ||
+    n.includes('euronext') ||
+    n.includes('exchange') ||
+    n.includes('finans') ||
+    n.includes('investmentbolag') ||
+    n.includes('investor ')
+  ) {
+    return 'Financial Services';
+  }
+  if (
+    n.includes('tech') ||
+    n.includes('software') ||
+    n.includes('semiconductor') ||
+    n.includes('semi') ||
+    n.includes('cloud') ||
+    n.includes('digital') ||
+    n.includes('teknik') ||
+    n.includes('systems')
+  ) {
+    return 'Technology';
+  }
+  if (
+    n.includes('energy') ||
+    n.includes('oil') ||
+    n.includes('gas') ||
+    n.includes('petro') ||
+    n.includes('renewable') ||
+    n.includes('energi')
+  ) {
+    return 'Energy';
+  }
+  if (
+    n.includes('telecom') ||
+    n.includes('media') ||
+    n.includes('communication') ||
+    n.includes('entertainment') ||
+    n.includes('tele2') ||
+    n.includes('telia')
+  ) {
+    return 'Communication Services';
+  }
+  if (
+    n.includes('industrial') ||
+    n.includes('machinery') ||
+    n.includes('logistics') ||
+    n.includes('aerospace') ||
+    n.includes('defense') ||
+    n.includes('defence') ||
+    n.includes('atlas copco') ||
+    n.includes('saab') ||
+    n.includes('sandvik')
+  ) {
+    return 'Industrials';
+  }
+  if (
+    n.includes('mining') ||
+    n.includes('metal') ||
+    n.includes('steel') ||
+    n.includes('chemical') ||
+    n.includes('forestry') ||
+    n.includes('pulp') ||
+    n.includes('materials')
+  ) {
+    return 'Basic Materials';
+  }
+  if (n.includes('utility') || n.includes('utilities') || n.includes('water ') || n.includes('electric')) {
+    return 'Utilities';
+  }
+  if (
+    n.includes('retail') ||
+    n.includes('motors') ||
+    n.includes('auto') ||
+    n.includes('luxury') ||
+    n.includes('apparel') ||
+    n.includes('hotel') ||
+    n.includes('restaurant') ||
+    n.includes('casino') ||
+    n.includes('gaming')
+  ) {
+    return 'Consumer Cyclical';
+  }
+  if (
+    n.includes('food') ||
+    n.includes('beverage') ||
+    n.includes('consumer staples') ||
+    n.includes('hygiene') ||
+    n.includes('supermarket') ||
+    n.includes('grocery')
+  ) {
+    return 'Consumer Defensive';
+  }
+  return null;
+}
+
+export function resolveWatchlistSector(params: {
+  ticker: string;
+  name?: string;
+  assetType?: 'STOCK' | 'ETF' | 'MUTUAL_FUND';
+  liveSector?: string | null;
+  overrideSector?: string | null;
+}): string {
+  const { ticker, name = '', assetType, liveSector, overrideSector } = params;
+  if (overrideSector && overrideSector.trim()) {
+    return overrideSector.trim();
+  }
+  if (liveSector && liveSector.trim()) {
+    return liveSector.trim();
+  }
+
+  const upper = ticker.trim().toUpperCase();
+  const base = stripExchangeSuffix(upper);
+  const withoutShareClass = base.replace(/-[ABCU]$/i, '');
+
+  if (KNOWN_SECTORS[upper]) return KNOWN_SECTORS[upper];
+  if (KNOWN_SECTORS[base]) return KNOWN_SECTORS[base];
+  if (KNOWN_SECTORS[withoutShareClass]) return KNOWN_SECTORS[withoutShareClass];
+
+  if (upper.endsWith('-USD')) return 'Digital Assets';
+
+  const keywordHit = matchSectorByKeywords(name);
+  if (assetType === 'ETF') {
+    if (keywordHit === 'Commodities') return 'Commodities';
+    return keywordHit || 'ETFs & Index Funds';
+  }
+  if (assetType === 'MUTUAL_FUND') {
+    if (keywordHit === 'Real Estate' || keywordHit === 'Technology' || keywordHit === 'Healthcare') {
+      return keywordHit;
+    }
+    return 'Mutual Funds';
+  }
+
+  return keywordHit || 'Other';
+}
+
+export function inferSectorForTicker(ticker: string, name = ''): string {
+  return resolveWatchlistSector({ ticker, name });
+}
+
+export function getRsi14HighlightClass(rsi14: number | null | undefined): string {
+  if (typeof rsi14 !== 'number' || !Number.isFinite(rsi14)) return '';
+  if (rsi14 < 35) {
+    return 'bg-emerald-400 text-emerald-950 font-semibold dark:bg-emerald-500 dark:text-slate-950';
+  }
+  if (rsi14 >= 65) {
+    return 'bg-rose-100/90 text-rose-900 font-semibold dark:bg-rose-950/60 dark:text-rose-200';
+  }
+  return '';
 }
 
 
