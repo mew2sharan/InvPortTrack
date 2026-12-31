@@ -343,6 +343,20 @@ export interface FundPortfolioSummary {
   tradesCount: number;
 }
 
+export interface FundAnalysisMetric {
+  symbol: string;
+  rating: number | null;
+  risk: number | null;
+  expenseRatio: number | null;
+  stdDev: number | null;
+  sharpeRatio: number | null;
+  return1y: number | null;
+  beta3y: number | null;
+  alpha3y: number | null;
+  category: string | null;
+  source: 'live' | 'snapshot' | 'derived';
+}
+
 export type WatchlistAssetType = 'STOCK' | 'ETF' | 'MUTUAL_FUND';
 
 export interface WatchlistItem {

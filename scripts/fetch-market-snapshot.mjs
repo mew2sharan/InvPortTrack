@@ -780,6 +780,11 @@ async function fetchAvanzaBundle() {
           const nav = toFiniteNumber(f?.nav);
           const chg = toFiniteNumber(f?.developmentOneDay);
           const fee = toFiniteNumber(f?.totalFee) ?? toFiniteNumber(f?.ongoingFee);
+          const rating = toFiniteNumber(f?.rating);
+          const risk = toFiniteNumber(f?.risk);
+          const stdDev = toFiniteNumber(f?.standardDeviation);
+          const sharpe = toFiniteNumber(f?.sharpeRatio);
+          const return1y = toFiniteNumber(f?.developmentOneYear);
           funds.push({
             symbol: isin,
             isin,
@@ -788,6 +793,11 @@ async function fetchAvanzaBundle() {
             price: nav !== null && nav > 0 ? round(nav, 4) : null,
             changePercent: chg !== null ? round(chg, 2) : 0,
             fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+            rating: rating !== null && rating >= 1 && rating <= 5 ? round(rating, 1) : null,
+            risk: risk !== null && risk >= 1 && risk <= 7 ? round(risk, 1) : null,
+            stdDev: stdDev !== null && stdDev > 0 ? round(stdDev, 2) : null,
+            sharpe: sharpe !== null ? round(sharpe, 2) : null,
+            return1y: return1y !== null ? round(return1y, 2) : null,
             exchange: 'Avanza SE',
           });
         }
@@ -985,6 +995,9 @@ async function fetchNordnetBundle() {
         const price = toFiniteNumber(r?.price_info?.last?.price);
         const chg = toFiniteNumber(r?.historical_returns_info?.yield_1d);
         const fee = toFiniteNumber(r?.fund_info?.fund_total_fee);
+        const rating = toFiniteNumber(r?.fund_info?.fund_ms_rating);
+        const risk = toFiniteNumber(r?.fund_info?.fund_raw_risk);
+        const return1y = toFiniteNumber(r?.historical_returns_info?.yield_1y);
         funds.push({
           symbol: isin,
           isin,
@@ -993,6 +1006,9 @@ async function fetchNordnetBundle() {
           price: price !== null && price > 0 ? round(price, 4) : null,
           changePercent: chg !== null ? round(chg, 2) : 0,
           fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+          rating: rating !== null && rating >= 1 && rating <= 5 ? round(rating, 1) : null,
+          risk: risk !== null && risk >= 1 && risk <= 7 ? round(risk, 1) : null,
+          return1y: return1y !== null ? round(return1y, 2) : null,
           exchange: 'Nordnet SE',
         });
       }
@@ -1015,6 +1031,9 @@ async function fetchNordnetBundle() {
           toFiniteNumber(r?.price_info?.diff_pct) ??
           toFiniteNumber(r?.historical_returns_info?.yield_1d);
         const fee = toFiniteNumber(r?.fund_info?.fund_total_fee);
+        const rating = toFiniteNumber(r?.fund_info?.fund_ms_rating);
+        const risk = toFiniteNumber(r?.fund_info?.fund_raw_risk);
+        const return1y = toFiniteNumber(r?.historical_returns_info?.yield_1y);
 
         etfs.push({
           symbol,
@@ -1024,6 +1043,9 @@ async function fetchNordnetBundle() {
           price: price !== null && price > 0 ? round(price, 4) : null,
           changePercent: chg !== null ? round(chg, 2) : 0,
           fee: fee !== null && fee >= 0 ? round(fee, 2) : null,
+          rating: rating !== null && rating >= 1 && rating <= 5 ? round(rating, 1) : null,
+          risk: risk !== null && risk >= 1 && risk <= 7 ? round(risk, 1) : null,
+          return1y: return1y !== null ? round(return1y, 2) : null,
           exchange: `${exchange} (Nordnet)`,
         });
       }
@@ -1442,6 +1464,11 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes, resolveGlobalSector
         ex: item.exchange || sourceTag,
         ...(isin ? { isin } : {}),
         ...(sec ? { sec } : {}),
+        ...(typeof item.rating === 'number' ? { rat: item.rating } : {}),
+        ...(typeof item.risk === 'number' ? { rsk: item.risk } : {}),
+        ...(typeof item.stdDev === 'number' ? { std: item.stdDev } : {}),
+        ...(typeof item.sharpe === 'number' ? { shp: item.sharpe } : {}),
+        ...(typeof item.return1y === 'number' ? { r1y: item.return1y } : {}),
       };
     } else {
       if ((existing.p === null || existing.p === undefined) && item.price !== null) {
@@ -1453,6 +1480,11 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes, resolveGlobalSector
       }
       if (!existing.isin && isin) existing.isin = isin;
       if (!existing.sec && sec) existing.sec = sec;
+      if (existing.rat == null && typeof item.rating === 'number') existing.rat = item.rating;
+      if (existing.rsk == null && typeof item.risk === 'number') existing.rsk = item.risk;
+      if (existing.std == null && typeof item.stdDev === 'number') existing.std = item.stdDev;
+      if (existing.shp == null && typeof item.sharpe === 'number') existing.shp = item.sharpe;
+      if (existing.r1y == null && typeof item.return1y === 'number') existing.r1y = item.return1y;
       if (existing.ex && !existing.ex.includes(sourceTag) && (sourceTag === 'Avanza SE' || sourceTag === 'Nordnet SE')) {
         existing.ex = 'Avanza & Nordnet SE';
       }
@@ -1746,10 +1778,171 @@ async function enrichExistingSectorsOnly(outRoot) {
   }
 }
 
+async function fetchYahooFundExtra(sym, auth) {
+  if (!auth) return null;
+  try {
+    const url = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encodeURIComponent(
+      sym
+    )}?modules=defaultKeyStatistics,fundProfile,fundPerformance&crumb=${encodeURIComponent(auth.crumb)}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': HEADERS['User-Agent'], Cookie: auth.cookie, Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    const r = j?.quoteSummary?.result?.[0];
+    if (!r) return null;
+    const ks = r.defaultKeyStatistics || {};
+    const fp = r.fundProfile || {};
+    const perf = r.fundPerformance || {};
+    const erRaw = toFiniteNumber(fp?.feesExpensesInvestment?.annualReportExpenseRatio?.raw ?? fp?.feesExpensesInvestment?.annualReportExpenseRatio);
+    const msRating = toFiniteNumber(ks?.morningStarOverallRating?.raw ?? ks?.morningStarOverallRating);
+    const msRisk = toFiniteNumber(ks?.morningStarRiskRating?.raw ?? ks?.morningStarRiskRating);
+    const beta3y = toFiniteNumber(ks?.beta3Year?.raw ?? ks?.beta3Year);
+    const riskList = Array.isArray(perf?.riskOverviewStatistics?.riskStatistics)
+      ? perf.riskOverviewStatistics.riskStatistics
+      : [];
+    const r3 = riskList.find((x) => x.year === '3y') || riskList[0];
+    const stdDev = toFiniteNumber(r3?.stdDev?.raw ?? r3?.stdDev);
+    const sharpe = toFiniteNumber(r3?.sharpeRatio?.raw ?? r3?.sharpeRatio);
+    const ret1y = toFiniteNumber(perf?.trailingReturns?.oneYear?.raw ?? perf?.trailingReturns?.oneYear);
+    const erPct = erRaw !== null && erRaw >= 0 ? round(erRaw * 100, 3) : null;
+    return {
+      ter: erPct,
+      rat: msRating !== null && msRating >= 1 && msRating <= 5 ? round(msRating, 1) : null,
+      rsk: msRisk !== null && msRisk >= 1 && msRisk <= 5 ? round(msRisk * 1.4, 1) : null,
+      std: stdDev !== null && stdDev > 0 ? round(stdDev, 2) : null,
+      shp: sharpe !== null ? round(sharpe, 2) : null,
+      r1y: ret1y !== null ? round(ret1y * 100, 2) : null,
+      beta: beta3y !== null ? round(beta3y, 2) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function enrichExistingFundAnalyticsOnly(outRoot) {
+  console.log('Enriching existing fund & ETF ratings, risk, fees, volatility, and returns...');
+  const [avanza, nordnet, auth] = await Promise.all([
+    fetchAvanzaBundle(),
+    fetchNordnetBundle(),
+    getYahooCrumb(),
+  ]);
+
+  const byKey = new Map();
+  const ingest = (item) => {
+    if (!item) return;
+    const keys = [item.symbol, item.isin].filter(Boolean).map((k) => String(k).trim().toUpperCase());
+    for (const k of keys) {
+      const prev = byKey.get(k) || {};
+      byKey.set(k, {
+        ter: prev.ter ?? item.fee ?? null,
+        rat: prev.rat ?? item.rating ?? null,
+        rsk: prev.rsk ?? item.risk ?? null,
+        std: prev.std ?? item.stdDev ?? null,
+        shp: prev.shp ?? item.sharpe ?? null,
+        r1y: prev.r1y ?? item.return1y ?? null,
+      });
+    }
+  };
+  avanza.funds.forEach(ingest);
+  nordnet.funds.forEach(ingest);
+  nordnet.etfs.forEach(ingest);
+  avanza.etfs.forEach(ingest);
+
+  const nordicPath = path.join(outRoot, 'nordic-quotes.json');
+  if (fs.existsSync(nordicPath)) {
+    const nordic = JSON.parse(fs.readFileSync(nordicPath, 'utf8'));
+    let enrichedCount = 0;
+    for (const [sym, entry] of Object.entries(nordic.quotes || {})) {
+      if (!entry || (entry.t !== 'M' && entry.t !== 'F')) continue;
+      const hit =
+        byKey.get(sym.toUpperCase()) ||
+        (entry.isin ? byKey.get(entry.isin.toUpperCase()) : null);
+      if (!hit) continue;
+      let changed = false;
+      if (entry.ter == null && hit.ter != null) { entry.ter = hit.ter; changed = true; }
+      if (entry.rat == null && hit.rat != null) { entry.rat = hit.rat; changed = true; }
+      if (entry.rsk == null && hit.rsk != null) { entry.rsk = hit.rsk; changed = true; }
+      if (entry.std == null && hit.std != null) { entry.std = hit.std; changed = true; }
+      if (entry.shp == null && hit.shp != null) { entry.shp = hit.shp; changed = true; }
+      if (entry.r1y == null && hit.r1y != null) { entry.r1y = hit.r1y; changed = true; }
+      if (changed) enrichedCount += 1;
+    }
+
+    const indexPath = path.join(outRoot, 'index.json');
+    const idx = fs.existsSync(indexPath) ? JSON.parse(fs.readFileSync(indexPath, 'utf8')) : null;
+    if (idx) idx.fundamentals = idx.fundamentals || {};
+
+    const etfSyms = ['SPY', 'QQQ', 'VOO', 'VTI', 'SCHD', 'GLD', 'GBSE.MI', 'GBSE.PA', 'XACTHDIV.ST'];
+    const yahooExtras = await Promise.all(etfSyms.map((s) => fetchYahooFundExtra(s, auth)));
+    etfSyms.forEach((sym, i) => {
+      const ex = yahooExtras[i];
+      if (!ex) return;
+      const target = nordic.quotes?.[sym];
+      if (target) {
+        if (target.ter == null && ex.ter != null) target.ter = ex.ter;
+        if (target.rat == null && ex.rat != null) target.rat = ex.rat;
+        if (target.rsk == null && ex.rsk != null) target.rsk = ex.rsk;
+        if (target.std == null && ex.std != null) target.std = ex.std;
+        if (target.shp == null && ex.shp != null) target.shp = ex.shp;
+        if (target.r1y == null && ex.r1y != null) target.r1y = ex.r1y;
+      }
+      if (idx && idx.quotes?.[sym]) {
+        const f = idx.fundamentals[sym] || {
+          sector: null,
+          sma50: null,
+          sma200: null,
+          pe: null,
+          trailingPE: null,
+          forwardPE: null,
+          avgPe: null,
+          medianPe: null,
+          peHistory: [],
+          analystTargetPrice: null,
+          analystTargetLow: null,
+          analystTargetHigh: null,
+          analystTargetMedian: null,
+          analystCount: null,
+          recommendationKey: null,
+          netDebt: null,
+          totalDebt: null,
+          totalCash: null,
+          ebitda: null,
+          debtToEbitda: null,
+          netDebtToEbitda: null,
+          financialCurrency: null,
+        };
+        if (ex.ter != null) f.fundExpenseRatio = ex.ter;
+        if (ex.rat != null) f.fundRating = ex.rat;
+        if (ex.rsk != null) f.fundRisk = ex.rsk;
+        if (ex.std != null) f.fundStdDev = ex.std;
+        if (ex.shp != null) f.fundSharpe = ex.shp;
+        if (ex.r1y != null) f.fundReturn1y = ex.r1y;
+        if (ex.beta != null) f.fundBeta = ex.beta;
+        idx.fundamentals[sym] = f;
+      }
+    });
+
+    if (idx) {
+      fs.writeFileSync(indexPath, JSON.stringify(idx));
+      console.log(`Updated ${indexPath} with ETF ratings, risk, and expense ratios.`);
+    }
+
+    fs.writeFileSync(nordicPath, JSON.stringify(nordic));
+    const kb = (fs.statSync(nordicPath).size / 1024).toFixed(1);
+    console.log(`Enriched ${enrichedCount} nordic-quotes.json funds/ETFs with ratings/risk/fees/returns (${kb} KB).`);
+  }
+}
+
 async function main() {
   const outRoot = path.resolve(process.cwd(), 'public', 'market-snapshot');
   if (process.argv.includes('--sectors-only')) {
     await enrichExistingSectorsOnly(outRoot);
+    return;
+  }
+  if (process.argv.includes('--funds-only')) {
+    await enrichExistingFundAnalyticsOnly(outRoot);
     return;
   }
 

@@ -312,6 +312,11 @@ interface NordicBundleEntry {
   t: 'M' | 'F' | 'E';
   ex: string;
   isin?: string;
+  rat?: number | null;
+  rsk?: number | null;
+  std?: number | null;
+  shp?: number | null;
+  r1y?: number | null;
 }
 
 interface NordicBundleStore {
@@ -2099,6 +2104,170 @@ async function createServer() {
       if (settled[idx]) dividends[reqSym] = settled[idx];
     });
     res.json({ dividends, fetchedAt: Date.now() });
+  });
+
+  const fundMetricsCache = new Map<
+    string,
+    {
+      data: {
+        symbol: string;
+        rating: number | null;
+        risk: number | null;
+        expenseRatio: number | null;
+        stdDev: number | null;
+        sharpeRatio: number | null;
+        return1y: number | null;
+        beta3y: number | null;
+        alpha3y: number | null;
+        category: string | null;
+        source: 'live' | 'snapshot';
+      };
+      expiresAt: number;
+    }
+  >();
+
+  app.get('/api/market/fund-metrics', async (req, res) => {
+    const raw = String(req.query.symbols || '');
+    const fresh = String(req.query.fresh || '') === '1';
+    const requested = Array.from(
+      new Set(
+        raw
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ).slice(0, 40);
+
+    if (requested.length === 0) {
+      res.json({ metrics: {}, fetchedAt: Date.now() });
+      return;
+    }
+
+    const ua = YAHOO_HEADERS['User-Agent'];
+    const fetchOneFundMetric = async (reqSym: string) => {
+      const now = Date.now();
+      if (!fresh) {
+        const cached = fundMetricsCache.get(reqSym);
+        if (cached && cached.expiresAt > now) return cached.data;
+      }
+
+      const nordicHit = resolveNordicTarget(reqSym);
+      const ne = nordicHit.entry;
+      let rating: number | null = typeof ne?.rat === 'number' ? ne.rat : null;
+      let risk: number | null = typeof ne?.rsk === 'number' ? ne.rsk : null;
+      let expenseRatio: number | null = typeof ne?.ter === 'number' ? ne.ter : null;
+      let stdDev: number | null = typeof ne?.std === 'number' ? ne.std : null;
+      let sharpeRatio: number | null = typeof ne?.shp === 'number' ? ne.shp : null;
+      let return1y: number | null = typeof ne?.r1y === 'number' ? ne.r1y : null;
+      let beta3y: number | null = null;
+      let alpha3y: number | null = null;
+      let category: string | null = null;
+      let source: 'live' | 'snapshot' = ne ? 'snapshot' : 'live';
+
+      const needsYahoo =
+        rating === null ||
+        risk === null ||
+        expenseRatio === null ||
+        stdDev === null ||
+        sharpeRatio === null ||
+        return1y === null ||
+        beta3y === null;
+
+      if (needsYahoo) {
+        const yahooTarget = sanitizeSymbol(nordicHit.canonicalSym || reqSym) || reqSym;
+        const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const auth = await getYahooCrumb(attempt === 1);
+          if (!auth) continue;
+          try {
+            const url = `https://${hosts[attempt % hosts.length]}/v10/finance/quoteSummary/${encodeURIComponent(
+              yahooTarget
+            )}?modules=defaultKeyStatistics,fundProfile,fundPerformance&crumb=${encodeURIComponent(auth.crumb)}`;
+            const r = await fetch(url, {
+              headers: { 'User-Agent': ua, Cookie: auth.cookie, Accept: 'application/json' },
+              cache: 'no-store',
+              signal: AbortSignal.timeout(7000),
+            });
+            if (r.status === 401 || r.status === 403 || r.status === 429) continue;
+            if (!r.ok) break;
+            const json = (await r.json()) as any;
+            const q = json?.quoteSummary?.result?.[0];
+            if (!q) break;
+
+            const ks = q.defaultKeyStatistics || {};
+            const fp = q.fundProfile || {};
+            const perf = q.fundPerformance || {};
+            const erRaw = toFiniteNumber(fp?.feesExpensesInvestment?.annualReportExpenseRatio);
+            const msRating = toFiniteNumber(ks?.morningStarOverallRating);
+            const msRisk = toFiniteNumber(ks?.morningStarRiskRating);
+            const yBeta = toFiniteNumber(ks?.beta3Year);
+            const riskList = Array.isArray(perf?.riskOverviewStatistics?.riskStatistics)
+              ? perf.riskOverviewStatistics.riskStatistics
+              : [];
+            const r3 = riskList.find((x: any) => x?.year === '3y') || riskList[0];
+            const yStd = toFiniteNumber(r3?.stdDev);
+            const yShp = toFiniteNumber(r3?.sharpeRatio);
+            const yAlpha = toFiniteNumber(r3?.alpha);
+            const yRet1y = toFiniteNumber(perf?.trailingReturns?.oneYear);
+
+            if (rating === null && msRating !== null && msRating >= 1 && msRating <= 5) {
+              rating = Number(msRating.toFixed(1));
+            }
+            if (risk === null && msRisk !== null && msRisk >= 1 && msRisk <= 5) {
+              risk = Number((msRisk * 1.4).toFixed(1));
+            }
+            if (expenseRatio === null && erRaw !== null && erRaw >= 0) {
+              expenseRatio = Number((erRaw * 100).toFixed(3));
+            }
+            if (stdDev === null && yStd !== null && yStd > 0) {
+              stdDev = Number(yStd.toFixed(2));
+            }
+            if (sharpeRatio === null && yShp !== null) {
+              sharpeRatio = Number(yShp.toFixed(2));
+            }
+            if (beta3y === null && yBeta !== null) {
+              beta3y = Number(yBeta.toFixed(2));
+            }
+            if (alpha3y === null && yAlpha !== null) {
+              alpha3y = Number(yAlpha.toFixed(2));
+            }
+            if (return1y === null && yRet1y !== null) {
+              return1y = Number((yRet1y * 100).toFixed(2));
+            }
+            if (typeof fp?.categoryName === 'string' && fp.categoryName.trim()) {
+              category = fp.categoryName.trim();
+            }
+            source = 'live';
+            break;
+          } catch {
+            // Try next attempt
+          }
+        }
+      }
+
+      const payload = {
+        symbol: reqSym,
+        rating,
+        risk,
+        expenseRatio,
+        stdDev,
+        sharpeRatio,
+        return1y,
+        beta3y,
+        alpha3y,
+        category,
+        source,
+      };
+      fundMetricsCache.set(reqSym, { data: payload, expiresAt: now + 10 * 60 * 1000 });
+      return payload;
+    };
+
+    const settled = await Promise.all(requested.map((s) => fetchOneFundMetric(s)));
+    const metrics: Record<string, any> = {};
+    settled.forEach((item) => {
+      metrics[item.symbol] = item;
+    });
+    res.json({ metrics, fetchedAt: Date.now() });
   });
 
   app.get('/api/market/search', async (req, res) => {

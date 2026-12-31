@@ -2479,6 +2479,7 @@ export default function App() {
               holdings={holdings}
               etfHoldings={etfHoldings}
               mutualFundHoldings={mutualFundHoldings}
+              trades={allTradesForCharts}
               fxRatesToSek={fxRatesToSek}
               loadingSheet={loadingSheet}
               darkMode={darkMode}

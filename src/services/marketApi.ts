@@ -1,6 +1,7 @@
 import {
   ChartRange,
   DividendInfo,
+  FundAnalysisMetric,
   MarketChartData,
   MarketQuote,
   TickerSearchResult,
@@ -8,6 +9,7 @@ import {
   WatchlistMetrics,
 } from '../types/portfolio';
 import { inferCurrencyFromTicker, normalizeCurrencyCode } from '../utils/avanzaFees';
+import { lookupPresetExpenseRatio } from '../utils/fundMath';
 import {
   CANONICAL_STOCK_NAMES,
   COMPANY_NAME_ALIASES,
@@ -90,6 +92,13 @@ interface SnapshotFundamentalsEntry {
   netDebtToEbitda: number | null;
   financialCurrency: string | null;
   sector?: string | null;
+  fundExpenseRatio?: number | null;
+  fundRating?: number | null;
+  fundRisk?: number | null;
+  fundStdDev?: number | null;
+  fundSharpe?: number | null;
+  fundReturn1y?: number | null;
+  fundBeta?: number | null;
 }
 
 interface SnapshotIndex {
@@ -121,6 +130,11 @@ interface NordicQuoteEntry {
   ex: string;
   isin?: string;
   sec?: string;
+  rat?: number | null;
+  rsk?: number | null;
+  std?: number | null;
+  shp?: number | null;
+  r1y?: number | null;
 }
 
 interface NordicQuotesFile {
@@ -1948,4 +1962,163 @@ export async function fetchSmaCrossSignals(
 
   return signals;
 }
+
+const FUND_METRICS_CACHE_TTL_MS = 10 * 60 * 1000;
+const fundMetricsClientCache = new Map<string, { data: FundAnalysisMetric; expiresAt: number }>();
+
+export async function fetchFundAnalysisMetrics(
+  symbols: string[],
+  forceLive = false
+): Promise<Record<string, FundAnalysisMetric>> {
+  const unique = Array.from(
+    new Set(
+      symbols
+        .map((s) => String(s || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
+  if (unique.length === 0) return {};
+
+  const now = Date.now();
+  const out: Record<string, FundAnalysisMetric> = {};
+  const needed: string[] = [];
+
+  for (const sym of unique) {
+    if (!forceLive) {
+      const hit = fundMetricsClientCache.get(sym);
+      if (hit && hit.expiresAt > now) {
+        out[sym] = hit.data;
+        continue;
+      }
+    }
+    needed.push(sym);
+  }
+
+  if (needed.length === 0) return out;
+
+  const isGitHubPages =
+    typeof window !== 'undefined' && window.location.hostname.includes('github.io');
+
+  if (!isGitHubPages) {
+    try {
+      const qs = new URLSearchParams({ symbols: needed.join(',') });
+      if (forceLive) qs.set('fresh', '1');
+      const res = await fetch(`/api/market/fund-metrics?${qs.toString()}`, {
+        cache: forceLive ? 'no-store' : 'default',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { metrics?: Record<string, FundAnalysisMetric> };
+        if (data?.metrics) {
+          Object.entries(data.metrics).forEach(([k, v]) => {
+            if (v) out[k.toUpperCase()] = v;
+          });
+        }
+      }
+    } catch {
+      // Fall through to snapshot enrichment
+    }
+  }
+
+  const [nordic, snapshot] = await Promise.all([
+    loadNordicQuotes(forceLive).catch(() => null),
+    loadSnapshotIndex(forceLive).catch(() => null),
+  ]);
+
+  await Promise.all(
+    needed.map(async (sym) => {
+      const snapSym = resolveSnapshotSymbol(sym);
+      const nordicHit = resolveNordicEntry(sym, nordic) || resolveNordicEntry(snapSym, nordic);
+      const ne = nordicHit?.entry;
+      const sf =
+        snapshot?.fundamentals?.[snapSym] ||
+        (nordicHit ? snapshot?.fundamentals?.[nordicHit.resolvedSym] : undefined);
+      const prev = out[sym];
+
+      let rating = prev?.rating ?? (typeof ne?.rat === 'number' ? ne.rat : null) ?? sf?.fundRating ?? null;
+      let risk = prev?.risk ?? (typeof ne?.rsk === 'number' ? ne.rsk : null) ?? sf?.fundRisk ?? null;
+      let expenseRatio =
+        prev?.expenseRatio ??
+        (typeof ne?.ter === 'number' ? ne.ter : null) ??
+        sf?.fundExpenseRatio ??
+        lookupPresetExpenseRatio(sym) ??
+        null;
+      let stdDev = prev?.stdDev ?? (typeof ne?.std === 'number' ? ne.std : null) ?? sf?.fundStdDev ?? null;
+      let sharpeRatio =
+        prev?.sharpeRatio ?? (typeof ne?.shp === 'number' ? ne.shp : null) ?? sf?.fundSharpe ?? null;
+      let return1y = prev?.return1y ?? (typeof ne?.r1y === 'number' ? ne.r1y : null) ?? sf?.fundReturn1y ?? null;
+      const beta3y = prev?.beta3y ?? sf?.fundBeta ?? null;
+      const alpha3y = prev?.alpha3y ?? null;
+      const category = prev?.category ?? null;
+      let source: FundAnalysisMetric['source'] = prev?.source || (ne || sf ? 'snapshot' : 'derived');
+
+      // If price-based volatility/Sharpe/1Y return are still missing, compute from real 1Y chart closes
+      if (stdDev === null || sharpeRatio === null || return1y === null) {
+        const chart = await fetchMarketChart(sym, '1y', forceLive).catch(() => null);
+        if (chart && !chart.isFallback && chart.points.length >= 30) {
+          const closes = chart.points
+            .map((p) => p.close)
+            .filter((c) => typeof c === 'number' && Number.isFinite(c) && c > 0);
+          if (closes.length >= 30) {
+            const first = closes[0];
+            const last = closes[closes.length - 1];
+            const rets: number[] = [];
+            for (let i = 1; i < closes.length; i++) {
+              rets.push((closes[i] - closes[i - 1]) / closes[i - 1]);
+            }
+            const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+            const variance =
+              rets.length > 1
+                ? rets.reduce((a, r) => a + (r - mean) ** 2, 0) / (rets.length - 1)
+                : 0;
+            const annVol = Math.sqrt(variance) * Math.sqrt(252) * 100;
+            const totalRetPct = ((last - first) / first) * 100;
+            if (return1y === null) return1y = Number(totalRetPct.toFixed(2));
+            if (stdDev === null && annVol > 0) stdDev = Number(annVol.toFixed(2));
+            if (sharpeRatio === null && annVol > 0) {
+              const annRet = mean * 252 * 100;
+              sharpeRatio = Number(((annRet - 3) / annVol).toFixed(2));
+            }
+            // Approximate SRRI 1-7 risk scale from annualized volatility when SRRI isn't published
+            if (risk === null && annVol > 0) {
+              risk =
+                annVol < 0.5
+                  ? 1
+                  : annVol < 2
+                    ? 2
+                    : annVol < 5
+                      ? 3
+                      : annVol < 10
+                        ? 4
+                        : annVol < 15
+                          ? 5
+                          : annVol < 25
+                            ? 6
+                            : 7;
+            }
+            if (!prev && !ne && !sf) source = 'derived';
+          }
+        }
+      }
+
+      const metric: FundAnalysisMetric = {
+        symbol: sym,
+        rating,
+        risk,
+        expenseRatio,
+        stdDev,
+        sharpeRatio,
+        return1y,
+        beta3y,
+        alpha3y,
+        category,
+        source,
+      };
+      out[sym] = metric;
+      fundMetricsClientCache.set(sym, { data: metric, expiresAt: now + FUND_METRICS_CACHE_TTL_MS });
+    })
+  );
+
+  return out;
+}
+
 
