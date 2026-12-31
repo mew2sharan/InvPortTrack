@@ -370,8 +370,13 @@ async function fetchSymbolFundamentals(symbol, chartRes, auth, fxToSek) {
   const detail = result?.summaryDetail || {};
   const stats = result?.defaultKeyStatistics || {};
   const profile = result?.assetProfile || {};
-  const sector =
-    typeof profile.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
+  let sector =
+    typeof profile.sector === 'string' && profile.sector.trim()
+      ? normalizeSectorToGics(profile.sector.trim(), profile.industry || '')
+      : null;
+  if (!sector) {
+    sector = await fetchYahooSearchSector(symbol);
+  }
   const incomeStatements = Array.isArray(result?.incomeStatementHistory?.incomeStatementHistory)
     ? result.incomeStatementHistory.incomeStatementHistory
     : [];
@@ -1076,9 +1081,319 @@ async function fetchNordnetBundle() {
   return { funds, etfs, stocks };
 }
 
-async function buildGlobalDirectory(outRoot, snapshotQuotes) {
+function cleanCompanySectorName(raw = '') {
+  return String(raw || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|llc|lp|llp|ab|asa|as|ag|sa|se|nv|bv|oyj|abp|spa|gmbh|kgaa|srl|holding|holdings|group|publ|ser|class|common stock|ordinary shares|depositary shares|adr|ads)\b/g, ' ')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSectorToGics(rawSector, rawIndustry = '') {
+  const sec = String(rawSector || '').trim();
+  const ind = String(rawIndustry || '').trim();
+  const s = sec.toLowerCase();
+  const i = ind.toLowerCase();
+  if (!s && !i) return null;
+
+  // Real Estate (split out from Finance when REIT/Real Estate)
+  if (
+    s === 'real estate' ||
+    i.includes('real estate') ||
+    i.includes('reit') ||
+    i.includes('property')
+  ) {
+    return 'Real Estate';
+  }
+  if (s === 'technology' || s === 'technology services' || s === 'information technology') {
+    return 'Technology';
+  }
+  if (s === 'electronic technology') {
+    if (i.includes('aerospace') || i.includes('defense')) return 'Industrials';
+    return 'Technology';
+  }
+  if (s === 'healthcare' || s === 'health care' || s === 'health technology' || s === 'health services') {
+    return 'Healthcare';
+  }
+  if (s === 'financial services' || s === 'financials' || s === 'finance') {
+    return 'Financial Services';
+  }
+  if (s === 'telecommunications' || s === 'communications' || s === 'communication services') {
+    return 'Communication Services';
+  }
+  if (
+    s === 'utilities' ||
+    i.includes('electric utilities') ||
+    i.includes('water utilities') ||
+    i.includes('gas distributors')
+  ) {
+    return 'Utilities';
+  }
+  if (s === 'energy' || s === 'energy minerals') {
+    return 'Energy';
+  }
+  if (s === 'basic materials' || s === 'non-energy minerals' || s === 'process industries') {
+    if (i.includes('agricultural') && i.includes('biotech')) return 'Healthcare';
+    return 'Basic Materials';
+  }
+  if (
+    s === 'consumer staples' ||
+    s === 'consumer defensive' ||
+    s === 'consumer non-durables'
+  ) {
+    return 'Consumer Defensive';
+  }
+  if (s === 'consumer discretionary' || s === 'consumer cyclical' || s === 'consumer durables') {
+    return 'Consumer Cyclical';
+  }
+  if (s === 'retail trade') {
+    if (i.includes('food') || i.includes('drugstore') || i.includes('supermarket') || i.includes('hypermarket')) {
+      return 'Consumer Defensive';
+    }
+    return 'Consumer Cyclical';
+  }
+  if (s === 'consumer services') {
+    if (
+      i.includes('cable') ||
+      i.includes('broadcast') ||
+      i.includes('movies') ||
+      i.includes('publishing') ||
+      i.includes('media') ||
+      i.includes('advertising')
+    ) {
+      return 'Communication Services';
+    }
+    if (i.includes('managed health') || i.includes('medical') || i.includes('hospital')) {
+      return 'Healthcare';
+    }
+    return 'Consumer Cyclical';
+  }
+  if (s === 'commercial services') {
+    if (i.includes('advertising') || i.includes('marketing') || i.includes('media')) {
+      return 'Communication Services';
+    }
+    if (i.includes('data processing') || i.includes('it ') || i.includes('software')) {
+      return 'Technology';
+    }
+    if (i.includes('financial') || i.includes('credit')) {
+      return 'Financial Services';
+    }
+    return 'Industrials';
+  }
+  if (s === 'industrials' || s === 'producer manufacturing' || s === 'industrial services' || s === 'transportation' || s === 'distribution services') {
+    return 'Industrials';
+  }
+  return null;
+}
+
+function matchStockSectorByKeywords(name = '') {
+  const n = String(name || '').toLowerCase();
+  if (!n) return null;
+  if (/\b(reit|real estate|fastighet|fastighets|property|properties|bostad|bostäder|hyres)\b/.test(n)) return 'Real Estate';
+  if (/\b(pharma|biotech|bio|medtech|medical|health|therapeutics|oncology|diagnostics|clinic|surgical|genomics|läkemedel|hälsa|medicin)\b/.test(n)) return 'Healthcare';
+  if (/\b(bank|sparbank|bancorp|bancshares|financial|insurance|capital|asset management|credit|brokerage|exchange|euronext|finans|investmentbolag|fintech|reinsurance)\b/.test(n)) return 'Financial Services';
+  if (/\b(semiconductor|software|cloud|cyber|saas|ai |microsystems|microelectronics|technologies|technology|tech|digital|systems|infotech|robotics|data|it-)\b/.test(n)) return 'Technology';
+  if (/\b(petroleum|oil|gas|drilling|offshore|energy|solar|wind power|renewable|biofuel|energi)\b/.test(n)) return 'Energy';
+  if (/\b(telecom|wireless|media|broadcast|publishing|entertainment|communications|telefon|tele2|telia)\b/.test(n)) return 'Communication Services';
+  if (/\b(mining|metals|steel|aluminum|copper|lithium|gold|silver|chemical|forestry|pulp|paper|materials|minerals|gruv|stål|skog)\b/.test(n)) return 'Basic Materials';
+  if (/\b(utilities|utility|water works|electric power|power grid|kraftverk)\b/.test(n)) return 'Utilities';
+  if (/\b(foods|beverage|brewing|tobacco|dairy|grocery|supermarket|bakery|nutrition|hygiene)\b/.test(n)) return 'Consumer Defensive';
+  if (/\b(automotive|motors|retail|apparel|fashion|luxury|hotel|resort|restaurant|cruise|airline|casino|gaming|entertainment|footwear|furniture|sports)\b/.test(n)) return 'Consumer Cyclical';
+  if (/\b(industrial|machinery|engineering|aerospace|defense|defence|logistics|shipping|marine|freight|construction|building|contracting|bygg|verkstad|industri|transport)\b/.test(n)) return 'Industrials';
+  return null;
+}
+
+async function fetchYahooSearchSector(symbol) {
+  try {
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=3&newsCount=0`,
+      { headers: HEADERS, signal: AbortSignal.timeout(6000) }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
+    const upper = symbol.toUpperCase();
+    const exact = quotes.find((q) => String(q?.symbol || '').toUpperCase() === upper) || quotes[0];
+    if (!exact) return null;
+    return normalizeSectorToGics(exact.sectorDisp || exact.sector, exact.industryDisp || exact.industry);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchGlobalSectorLookup() {
+  const bySymbol = new Map();
+  const byBase = new Map();
+  const byName = new Map();
+
+  const record = (sym, suffix, rawName, rawSector, rawIndustry) => {
+    const gics = normalizeSectorToGics(rawSector, rawIndustry);
+    if (!gics) return;
+    const normSym = String(sym || '').trim().toUpperCase().replace(/[_. ]+/g, '-');
+    if (normSym) {
+      const fullSym = `${normSym}${suffix}`;
+      if (!bySymbol.has(fullSym)) bySymbol.set(fullSym, gics);
+      if (suffix === '' && !bySymbol.has(normSym)) bySymbol.set(normSym, gics);
+      const root = normSym.replace(/-[ABCRU]$/i, '');
+      if (root && suffix) {
+        if (!bySymbol.has(`${root}${suffix}`)) bySymbol.set(`${root}${suffix}`, gics);
+      }
+      if (!byBase.has(normSym)) byBase.set(normSym, gics);
+    }
+    const cleanNm = cleanCompanySectorName(rawName);
+    if (cleanNm && cleanNm.length >= 3 && !byName.has(cleanNm)) {
+      byName.set(cleanNm, gics);
+    }
+  };
+
+  // 1. NASDAQ stock screener (~7,000 US/ADR stocks)
+  try {
+    const res = await fetch(
+      'https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25000&download=true',
+      { headers: HEADERS, signal: AbortSignal.timeout(15000) }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const rows = json?.data?.rows || json?.data?.data?.rows || [];
+      for (const r of rows) {
+        record(r?.symbol, '', r?.name || '', r?.sector || '', r?.industry || '');
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 2. TradingView regional & Spotlight scanners (~34,000 equities worldwide)
+  const tvRegions = [
+    ['america', ''],
+    ['sweden', '.ST'],
+    ['denmark', '.CO'],
+    ['france', '.PA'],
+    ['uk', '.L'],
+    ['netherlands', '.AS'],
+    ['switzerland', '.SW'],
+    ['italy', '.MI'],
+    ['germany', '.DE'],
+    ['norway', '.OL'],
+    ['finland', '.HE'],
+    ['spain', '.MC'],
+    ['belgium', '.BR'],
+    ['ireland', '.IR'],
+    ['austria', '.VI'],
+    ['portugal', '.LS'],
+    ['canada', '.TO'],
+  ];
+
+  await Promise.all(
+    tvRegions.map(async ([region, suffix]) => {
+      try {
+        const res = await fetch(`https://scanner.tradingview.com/${region}/scan`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'User-Agent': HEADERS['User-Agent'] },
+          body: JSON.stringify({
+            filter: [{ left: 'type', operation: 'in_range', right: ['stock', 'dr'] }],
+            columns: ['name', 'description', 'sector', 'industry', 'exchange'],
+            range: [0, 15000],
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        for (const row of json?.data || []) {
+          const [rawSym, desc, sec, ind] = row?.d || [];
+          if (!rawSym || !sec) continue;
+          record(rawSym, suffix, desc || '', sec, ind || '');
+        }
+      } catch {
+        // Non-fatal
+      }
+    })
+  );
+
+  // Also grab Swedish Spotlight / NGM / First North equities via global scanner
+  try {
+    const res = await fetch('https://scanner.tradingview.com/global/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': HEADERS['User-Agent'] },
+      body: JSON.stringify({
+        filter: [
+          {
+            left: 'exchange',
+            operation: 'in_range',
+            right: ['SPOTLIGHT', 'NGM', 'FNSE', 'OMXSTO', 'OMXHEX', 'OMXCOP', 'OSL', 'EURONEXT', 'LSE', 'XETR', 'SWX', 'SIX', 'MIL', 'BME'],
+          },
+        ],
+        columns: ['name', 'description', 'sector', 'industry', 'exchange'],
+        range: [0, 15000],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const exchSuffix = {
+        SPOTLIGHT: '.ST',
+        NGM: '.ST',
+        FNSE: '.ST',
+        OMXSTO: '.ST',
+        OMXHEX: '.HE',
+        OMXCOP: '.CO',
+        OSL: '.OL',
+        LSE: '.L',
+        XETR: '.DE',
+        SWX: '.SW',
+        SIX: '.SW',
+        MIL: '.MI',
+        BME: '.MC',
+      };
+      for (const row of json?.data || []) {
+        const [rawSym, desc, sec, ind, exch] = row?.d || [];
+        if (!rawSym || !sec) continue;
+        record(rawSym, exchSuffix[exch] || '', desc || '', sec, ind || '');
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const resolveSector = (symbol, name = '') => {
+    const upper = String(symbol || '').trim().toUpperCase();
+    if (!upper) return null;
+    if (upper.startsWith('^') || upper.endsWith('-USD') || upper.includes('=F')) return null;
+
+    if (bySymbol.has(upper)) return bySymbol.get(upper);
+    const dotMatch = upper.match(/^(.+)\.([A-Z]{1,3})$/);
+    if (dotMatch) {
+      const bare = dotMatch[1];
+      const suf = `.${dotMatch[2]}`;
+      const bareNoClass = bare.replace(/-[ABCRU]$/i, '');
+      if (bySymbol.has(`${bareNoClass}${suf}`)) return bySymbol.get(`${bareNoClass}${suf}`);
+      if (byName.has(cleanCompanySectorName(name))) return byName.get(cleanCompanySectorName(name));
+      if (byBase.has(bare)) return byBase.get(bare);
+      if (byBase.has(bareNoClass)) return byBase.get(bareNoClass);
+    } else {
+      const noClass = upper.replace(/-[ABCU]$/i, '');
+      if (bySymbol.has(noClass)) return bySymbol.get(noClass);
+      if (byName.has(cleanCompanySectorName(name))) return byName.get(cleanCompanySectorName(name));
+      if (byBase.has(upper)) return byBase.get(upper);
+    }
+
+    return matchStockSectorByKeywords(name);
+  };
+
+  console.log(
+    `Loaded global sector index (${bySymbol.size} ticker keys, ${byName.size} company names).`
+  );
+  return resolveSector;
+}
+
+async function buildGlobalDirectory(outRoot, snapshotQuotes, resolveGlobalSector = null) {
+  const sectorResolver =
+    typeof resolveGlobalSector === 'function' ? resolveGlobalSector : await fetchGlobalSectorLookup();
   const map = new Map();
-  const upsert = (symbol, name, exchange, typeCode, isin = null, fee = null) => {
+  const upsert = (symbol, name, exchange, typeCode, isin = null, fee = null, explicitSector = null) => {
     const sym = String(symbol || '').trim().toUpperCase();
     const nm = String(name || '').trim();
     if (!sym || !nm || sym.length > 22) return;
@@ -1087,7 +1402,12 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
       const tc = typeCode || 'E';
       const cleanIsin = isin ? String(isin).trim().toUpperCase() : '';
       const cleanFee = typeof fee === 'number' && Number.isFinite(fee) ? round(fee, 2) : null;
-      if (cleanIsin || cleanFee !== null) {
+      const sector =
+        explicitSector ||
+        (tc === 'E' ? sectorResolver(sym, nm) : null);
+      if (sector) {
+        map.set(sym, [sym, nm, exch, tc, cleanIsin, cleanFee, sector]);
+      } else if (cleanIsin || cleanFee !== null) {
         map.set(sym, [sym, nm, exch, tc, cleanIsin, cleanFee]);
       } else {
         map.set(sym, [sym, nm, exch, tc]);
@@ -1109,6 +1429,7 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
     const sym = String(item?.symbol || '').trim().toUpperCase();
     if (!sym || sym.length > 22) return;
     const isin = item.isin ? String(item.isin).trim().toUpperCase() : '';
+    const sec = typeCode === 'E' ? sectorResolver(sym, item.name) : null;
     const existing = nordicQuotes[sym];
     if (!existing) {
       nordicQuotes[sym] = {
@@ -1120,6 +1441,7 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
         t: typeCode,
         ex: item.exchange || sourceTag,
         ...(isin ? { isin } : {}),
+        ...(sec ? { sec } : {}),
       };
     } else {
       if ((existing.p === null || existing.p === undefined) && item.price !== null) {
@@ -1130,6 +1452,7 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
         existing.ter = item.fee;
       }
       if (!existing.isin && isin) existing.isin = isin;
+      if (!existing.sec && sec) existing.sec = sec;
       if (existing.ex && !existing.ex.includes(sourceTag) && (sourceTag === 'Avanza SE' || sourceTag === 'Nordnet SE')) {
         existing.ex = 'Avanza & Nordnet SE';
       }
@@ -1335,9 +1658,102 @@ async function buildGlobalDirectory(outRoot, snapshotQuotes) {
   console.log(`Wrote ${dirPath} (${map.size} searchable instruments, ${kb} KB).`);
 }
 
+async function enrichExistingSectorsOnly(outRoot) {
+  const resolveGlobalSector = await fetchGlobalSectorLookup();
+
+  const indexPath = path.join(outRoot, 'index.json');
+  if (fs.existsSync(indexPath)) {
+    const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    idx.fundamentals = idx.fundamentals || {};
+    let idxEnriched = 0;
+    for (const [sym, q] of Object.entries(idx.quotes || {})) {
+      const upper = sym.toUpperCase();
+      if (upper.startsWith('^') || upper.endsWith('-USD') || upper.includes('=F')) continue;
+      if (['SPY', 'QQQ', 'VOO', 'VTI', 'SCHD', 'GLD', 'GBSE.MI', 'GBSE.PA', 'XACTHDIV.ST'].includes(upper)) continue;
+      const entry = idx.fundamentals[upper] || {
+        pe: null,
+        trailingPE: null,
+        forwardPE: null,
+        avgPe: null,
+        medianPe: null,
+        peHistory: [],
+        analystTargetPrice: null,
+        analystTargetLow: null,
+        analystTargetHigh: null,
+        analystTargetMedian: null,
+        analystCount: null,
+        recommendationKey: null,
+        netDebt: null,
+        totalDebt: null,
+        totalCash: null,
+        ebitda: null,
+        debtToEbitda: null,
+        netDebtToEbitda: null,
+        financialCurrency: null,
+        sector: null,
+      };
+      if (!entry.sector) {
+        const sec = resolveGlobalSector(upper, q?.name || '');
+        if (sec) {
+          entry.sector = sec;
+          idx.fundamentals[upper] = entry;
+          idxEnriched += 1;
+        }
+      } else {
+        idxEnriched += 1;
+      }
+    }
+    fs.writeFileSync(indexPath, JSON.stringify(idx));
+    console.log(`Enriched ${idxEnriched} index.json entries with GICS sector.`);
+  }
+
+  const nordicPath = path.join(outRoot, 'nordic-quotes.json');
+  if (fs.existsSync(nordicPath)) {
+    const nordic = JSON.parse(fs.readFileSync(nordicPath, 'utf8'));
+    let nEnriched = 0;
+    for (const [sym, entry] of Object.entries(nordic.quotes || {})) {
+      if (entry?.t === 'E') {
+        const sec = entry.sec || resolveGlobalSector(sym, entry.n || '');
+        if (sec) {
+          entry.sec = sec;
+          nEnriched += 1;
+        }
+      }
+    }
+    fs.writeFileSync(nordicPath, JSON.stringify(nordic));
+    console.log(`Enriched ${nEnriched} nordic-quotes.json equities with GICS sector.`);
+  }
+
+  const dirPath = path.join(outRoot, 'directory.json');
+  if (fs.existsSync(dirPath)) {
+    const dir = JSON.parse(fs.readFileSync(dirPath, 'utf8'));
+    let totalEq = 0;
+    let dEnriched = 0;
+    const updated = dir.map((row) => {
+      if (!Array.isArray(row) || row[3] !== 'E') return row;
+      totalEq += 1;
+      const [sym, nm, exch, tc, isin = '', fee = null, existingSec] = row;
+      const sec = existingSec || resolveGlobalSector(sym, nm);
+      if (sec) {
+        dEnriched += 1;
+        return [sym, nm, exch, tc, isin || '', fee ?? null, sec];
+      }
+      return row;
+    });
+    fs.writeFileSync(dirPath, JSON.stringify(updated));
+    const kb = (fs.statSync(dirPath).size / 1024).toFixed(1);
+    console.log(`Enriched ${dEnriched}/${totalEq} directory.json equities with GICS sector (${kb} KB).`);
+  }
+}
+
 async function main() {
-  console.log(`Fetching real market snapshot for ${SYMBOLS.length} symbols...`);
   const outRoot = path.resolve(process.cwd(), 'public', 'market-snapshot');
+  if (process.argv.includes('--sectors-only')) {
+    await enrichExistingSectorsOnly(outRoot);
+    return;
+  }
+
+  console.log(`Fetching real market snapshot for ${SYMBOLS.length} symbols...`);
   const chartsDir = path.join(outRoot, 'charts');
   fs.mkdirSync(chartsDir, { recursive: true });
 
@@ -1380,7 +1796,7 @@ async function main() {
     if (fxResults[idx]) fxToSek[c] = fxResults[idx];
   });
 
-  const auth = await getYahooCrumb();
+  const [auth, resolveGlobalSector] = await Promise.all([getYahooCrumb(), fetchGlobalSectorLookup()]);
   const fundamentals = {};
   const fundSymbols = Object.keys(chartResultsBySym);
   for (let i = 0; i < fundSymbols.length; i += batchSize) {
@@ -1389,7 +1805,39 @@ async function main() {
       batch.map((sym) => fetchSymbolFundamentals(sym, chartResultsBySym[sym], auth, fxToSek))
     );
     batch.forEach((sym, idx) => {
-      if (settled[idx]) fundamentals[sym] = settled[idx];
+      const qName = quotes[sym]?.name || '';
+      const resolvedSec = resolveGlobalSector(sym, qName);
+      if (settled[idx]) {
+        fundamentals[sym] = {
+          ...settled[idx],
+          sector: settled[idx].sector || resolvedSec || null,
+        };
+      } else if (resolvedSec) {
+        fundamentals[sym] = {
+          sector: resolvedSec,
+          sma50: null,
+          sma200: null,
+          pe: null,
+          trailingPE: null,
+          forwardPE: null,
+          avgPe: null,
+          medianPe: null,
+          peHistory: [],
+          analystTargetPrice: null,
+          analystTargetLow: null,
+          analystTargetHigh: null,
+          analystTargetMedian: null,
+          analystCount: null,
+          recommendationKey: null,
+          netDebt: null,
+          totalDebt: null,
+          totalCash: null,
+          ebitda: null,
+          debtToEbitda: null,
+          netDebtToEbitda: null,
+          financialCurrency: null,
+        };
+      }
     });
   }
 
@@ -1421,7 +1869,7 @@ async function main() {
   const idxKb = (fs.statSync(indexPath).size / 1024).toFixed(1);
   console.log(`Wrote ${indexPath} (${idxKb} KB) and ${fetchedCount} chart files.`);
 
-  await buildGlobalDirectory(outRoot, quotes);
+  await buildGlobalDirectory(outRoot, quotes, resolveGlobalSector);
 }
 
 main().catch((err) => {

@@ -21,6 +21,7 @@ interface AuthGatewayProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   sessionExpired?: boolean;
+  inactivityLoggedOut?: boolean;
 }
 
 export function AuthGateway({
@@ -30,6 +31,7 @@ export function AuthGateway({
   darkMode,
   onToggleDarkMode,
   sessionExpired = false,
+  inactivityLoggedOut = false,
 }: AuthGatewayProps) {
   const [quotes, setQuotes] = useState<Record<string, MarketQuote>>({});
   const [loadingQuotes, setLoadingQuotes] = useState(true);
@@ -111,7 +113,9 @@ export function AuthGateway({
 
               {sessionExpired && (
                 <div className="mt-6 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
-                  Your Google Drive & Sheets session expired. Sign in again to reconnect your spreadsheet.
+                  {inactivityLoggedOut
+                    ? 'You were signed out automatically because there was no response before your Google session expired. Sign in again to reconnect your spreadsheet.'
+                    : 'Your Google Drive & Sheets session expired. Sign in again to reconnect your spreadsheet.'}
                 </div>
               )}
 

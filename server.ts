@@ -1301,8 +1301,11 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
         fin.recommendationKey.trim().toLowerCase() !== 'none'
           ? fin.recommendationKey.trim().toLowerCase()
           : null;
-      const sector =
+      let sector =
         typeof profile.sector === 'string' && profile.sector.trim() ? profile.sector.trim() : null;
+      if (!sector) {
+        sector = await fetchYahooSearchSector(symbol);
+      }
 
       const data: YahooFundamentals = {
         trailingPE: trailingPERaw !== null ? Number(trailingPERaw.toFixed(2)) : null,
@@ -1335,7 +1338,38 @@ async function fetchYahooFundamentals(symbol: string, fresh = false): Promise<Ya
     }
   }
 
+  const fallbackSector = await fetchYahooSearchSector(symbol);
+  if (fallbackSector) {
+    const partial = { ...EMPTY_FUNDAMENTALS, sector: fallbackSector };
+    fundamentalsCache.set(symbol, { data: partial, expiresAt: now + 5 * 60 * 1000 });
+    return partial;
+  }
+
   return { ...EMPTY_FUNDAMENTALS };
+}
+
+async function fetchYahooSearchSector(symbol: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=3&newsCount=0`,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as any;
+    const quotes = Array.isArray(json?.quotes) ? json.quotes : [];
+    const upper = symbol.trim().toUpperCase();
+    const exact = quotes.find((q: any) => String(q?.symbol || '').toUpperCase() === upper) || quotes[0];
+    const sec = exact?.sectorDisp || exact?.sector;
+    return typeof sec === 'string' && sec.trim() ? sec.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 interface StockAnalysisForecast {

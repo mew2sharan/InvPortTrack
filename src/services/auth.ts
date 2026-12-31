@@ -14,6 +14,20 @@ const CLIENT_ID = '900329871040-3t386o531hsoj4a4bq6s58733bbkc6tk.apps.googleuser
 
 const STORAGE_USER_KEY = 'meridian_auth_user';
 const STORAGE_TOKEN_KEY = 'meridian_auth_token';
+const STORAGE_EXPIRES_AT_KEY = 'meridian_auth_expires_at';
+
+const DEFAULT_EXPIRY_SECONDS = 3600;
+
+function readStoredExpiresAt(): number | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_EXPIRES_AT_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 let cachedAccessToken: string | null = (() => {
   try {
@@ -32,7 +46,26 @@ let cachedUser: User | null = (() => {
   }
 })();
 
-export const requestSilentToken = async (): Promise<{ user: User; accessToken: string } | null> => {
+let cachedExpiresAt: number | null = readStoredExpiresAt();
+
+function persistAuthToken(token: string, expiresInSecRaw: unknown): number {
+  const sec = Number(expiresInSecRaw);
+  const ttlSec = Number.isFinite(sec) && sec > 60 ? sec : DEFAULT_EXPIRY_SECONDS;
+  const expiresAt = Date.now() + ttlSec * 1000;
+  cachedAccessToken = token;
+  cachedExpiresAt = expiresAt;
+  try {
+    localStorage.setItem(STORAGE_TOKEN_KEY, token);
+    localStorage.setItem(STORAGE_EXPIRES_AT_KEY, String(expiresAt));
+  } catch {}
+  return expiresAt;
+}
+
+export const requestSilentToken = async (): Promise<{
+  user: User;
+  accessToken: string;
+  expiresAt: number;
+} | null> => {
   return new Promise((resolve) => {
     try {
       const client = (window as any).google?.accounts?.oauth2?.initTokenClient({
@@ -44,10 +77,7 @@ export const requestSilentToken = async (): Promise<{ user: User; accessToken: s
             return;
           }
           const token = response.access_token;
-          cachedAccessToken = token;
-          try {
-            localStorage.setItem(STORAGE_TOKEN_KEY, token);
-          } catch {}
+          const expiresAt = persistAuthToken(token, response.expires_in);
           let user = cachedUser;
           if (!user) {
             user = await fetchGoogleUserInfo(token);
@@ -56,7 +86,7 @@ export const requestSilentToken = async (): Promise<{ user: User; accessToken: s
               localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(user));
             } catch {}
           }
-          resolve({ user, accessToken: token });
+          resolve({ user, accessToken: token, expiresAt });
         },
       });
       if (!client) {
@@ -71,20 +101,35 @@ export const requestSilentToken = async (): Promise<{ user: User; accessToken: s
 };
 
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthSuccess?: (user: User, token: string, expiresAt: number) => void,
   onAuthFailure?: (user: User | null) => void
 ) => {
+  const now = Date.now();
   if (cachedAccessToken && cachedUser) {
-    onAuthSuccess?.(cachedUser, cachedAccessToken);
-    requestSilentToken().then((res) => {
-      if (res) {
-        onAuthSuccess?.(res.user, res.accessToken);
-      }
-    });
+    if (cachedExpiresAt && cachedExpiresAt <= now) {
+      // Stored token has already expired: attempt silent refresh before restoring session
+      requestSilentToken().then((res) => {
+        if (res) {
+          onAuthSuccess?.(res.user, res.accessToken, res.expiresAt);
+        } else {
+          clearAccessToken();
+          onAuthFailure?.(null);
+        }
+      });
+    } else {
+      const initialExp =
+        cachedExpiresAt || persistAuthToken(cachedAccessToken, DEFAULT_EXPIRY_SECONDS - 300);
+      onAuthSuccess?.(cachedUser, cachedAccessToken, initialExp);
+      requestSilentToken().then((res) => {
+        if (res) {
+          onAuthSuccess?.(res.user, res.accessToken, res.expiresAt);
+        }
+      });
+    }
   } else if (cachedUser) {
     requestSilentToken().then((res) => {
       if (res) {
-        onAuthSuccess?.(res.user, res.accessToken);
+        onAuthSuccess?.(res.user, res.accessToken, res.expiresAt);
       } else {
         onAuthFailure?.(cachedUser);
       }
@@ -119,7 +164,11 @@ async function fetchGoogleUserInfo(token: string): Promise<User> {
   }
 }
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+export const googleSignIn = async (): Promise<{
+  user: User;
+  accessToken: string;
+  expiresAt: number;
+}> => {
   return new Promise((resolve, reject) => {
     try {
       const client = (window as any).google?.accounts?.oauth2?.initTokenClient({
@@ -135,10 +184,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
             reject(new Error('No access token returned from Google.'));
             return;
           }
-          cachedAccessToken = token;
-          try {
-            localStorage.setItem(STORAGE_TOKEN_KEY, token);
-          } catch {}
+          const expiresAt = persistAuthToken(token, response.expires_in);
 
           const user = await fetchGoogleUserInfo(token);
           cachedUser = user;
@@ -146,7 +192,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
             localStorage.setItem(STORAGE_USER_KEY, JSON.stringify(user));
           } catch {}
 
-          resolve({ user, accessToken: token });
+          resolve({ user, accessToken: token, expiresAt });
         },
       });
 
@@ -171,12 +217,19 @@ export const getAccessToken = (): string | null => {
   }
 };
 
+export const getTokenExpiresAt = (): number | null => {
+  if (cachedExpiresAt) return cachedExpiresAt;
+  return readStoredExpiresAt();
+};
+
 export const clearAccessToken = (): void => {
   cachedAccessToken = null;
   cachedUser = null;
+  cachedExpiresAt = null;
   try {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_USER_KEY);
+    localStorage.removeItem(STORAGE_EXPIRES_AT_KEY);
   } catch {}
 };
 

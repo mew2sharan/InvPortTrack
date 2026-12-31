@@ -19,9 +19,11 @@ import {
   WatchlistItem,
 } from '../types/portfolio';
 import {
+  ensureDirectoryLoaded,
   fetchFxRates,
   fetchMarketChart,
   fetchSmaCrossSignals,
+  getDirectorySector,
   SmaCrossSignal,
 } from '../services/marketApi';
 import { convertAmount } from '../utils/fundMath';
@@ -30,8 +32,8 @@ import {
   formatPercent,
   formatShares,
   formatSignedCurrency,
-  inferSectorForTicker,
   inferCountryForTicker,
+  resolveWatchlistSector,
 } from '../utils/portfolioMath';
 import { StockTechnicalChart } from './StockTechnicalChart';
 import { PortfolioVsIndexChart } from './PortfolioVsIndexChart';
@@ -102,7 +104,20 @@ export function OverviewSection({
   }, [holdings]);
 
   const [portfolioVolatility, setPortfolioVolatility] = useState<number | null>(null);
+  const [directoryReadyTick, setDirectoryReadyTick] = useState(0);
   const leadTicker = holdings[0]?.ticker || '^GSPC';
+
+  useEffect(() => {
+    let active = true;
+    void ensureDirectoryLoaded().then((loaded) => {
+      if (active && loaded) {
+        setDirectoryReadyTick((n) => n + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [fxRatesToSek, setFxRatesToSek] = useState<Record<string, number> | null>(fxProp ?? null);
   const [loadingFx, setLoadingFx] = useState(!fxProp);
@@ -417,7 +432,12 @@ export function OverviewSection({
     const map = new Map<string, number>();
     let totalVal = 0;
     for (const h of holdings) {
-      const sector = inferSectorForTicker(h.ticker, h.name);
+      const sector = resolveWatchlistSector({
+        ticker: h.ticker,
+        name: h.name,
+        assetType: 'STOCK',
+        liveSector: getDirectorySector(h.ticker),
+      });
       const val = convertAmount(h.marketValue, h.currency, summary.currency, activeFx);
       const prev = map.get(sector) || 0;
       map.set(sector, prev + val);
@@ -443,7 +463,7 @@ export function OverviewSection({
         color: SECTOR_COLORS[i % SECTOR_COLORS.length],
       }))
       .sort((a, b) => b.value - a.value);
-  }, [holdings, summary.currency, activeFx]);
+  }, [holdings, summary.currency, activeFx, directoryReadyTick]);
 
   const countryData = useMemo(() => {
     if (holdings.length === 0) return [];

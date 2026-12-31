@@ -109,7 +109,7 @@ interface SnapshotChartFile {
   rows: CompactRow[];
 }
 
-type DirectoryEntry = [string, string, string, string, string?, (number | null)?]; // [symbol, name, exchange, 'E'|'F'|'M'|'I'|'C', isin?, fee?]
+type DirectoryEntry = [string, string, string, string, string?, (number | null)?, string?]; // [symbol, name, exchange, 'E'|'F'|'M'|'I'|'C', isin?, fee?, sector?]
 
 interface NordicQuoteEntry {
   n: string;
@@ -120,6 +120,7 @@ interface NordicQuoteEntry {
   t: 'M' | 'F' | 'E';
   ex: string;
   isin?: string;
+  sec?: string;
 }
 
 interface NordicQuotesFile {
@@ -367,6 +368,34 @@ async function loadSnapshotDirectory(): Promise<DirectoryEntry[] | null> {
     })();
   }
   return snapshotDirectoryPromise;
+}
+
+export function getDirectorySector(symbol: string): string | null {
+  const upper = String(symbol || '').trim().toUpperCase();
+  if (!upper) return null;
+  const snapSym = resolveSnapshotSymbol(upper);
+
+  const directDir = snapshotDirectoryMap?.get(upper)?.[6];
+  if (typeof directDir === 'string' && directDir.trim()) return directDir.trim();
+
+  const aliasDir = snapshotDirectoryMap?.get(snapSym)?.[6];
+  if (typeof aliasDir === 'string' && aliasDir.trim()) return aliasDir.trim();
+
+  const directNordic = nordicQuotesCache?.quotes?.[upper]?.sec;
+  if (typeof directNordic === 'string' && directNordic.trim()) return directNordic.trim();
+
+  const aliasNordic = nordicQuotesCache?.quotes?.[snapSym]?.sec;
+  if (typeof aliasNordic === 'string' && aliasNordic.trim()) return aliasNordic.trim();
+
+  return null;
+}
+
+export async function ensureDirectoryLoaded(): Promise<boolean> {
+  const [dir, nordic] = await Promise.all([
+    loadSnapshotDirectory().catch(() => null),
+    loadNordicQuotes().catch(() => null),
+  ]);
+  return Boolean((dir && dir.length > 0) || nordic);
 }
 
 async function loadNordicQuotes(forceReload = false): Promise<NordicQuotesFile | null> {
@@ -745,7 +774,7 @@ export async function fetchWatchlistMetrics(
           Object.entries(data.metrics).forEach(([sym, item]) => {
             metrics[sym.toUpperCase()] = { ...item, source: 'live' };
           });
-          if (unique.every((s) => Boolean(metrics[s]))) {
+          if (unique.every((s) => Boolean(metrics[s]) && Boolean(metrics[s]?.sector))) {
             return { metrics, fetchedAt, source: 'live' };
           }
         }
@@ -757,47 +786,51 @@ export async function fetchWatchlistMetrics(
 
   const needsSnapshotOverlay = unique.some((s) => {
     const m = metrics[s];
-    return !m || m.analystTargetPrice === null || m.pe === null || m.netDebt === null;
+    return !m || m.analystTargetPrice === null || m.pe === null || m.netDebt === null || !m.sector;
   });
-  const snapshot = needsSnapshotOverlay ? await loadSnapshotIndex(forceLive).catch(() => null) : null;
+  const needsDirectorySector = unique.some((s) => !metrics[s]?.sector);
+  const [snapshot, , nordicPreload] = await Promise.all([
+    needsSnapshotOverlay ? loadSnapshotIndex(forceLive).catch(() => null) : Promise.resolve(null),
+    needsDirectorySector ? loadSnapshotDirectory().catch(() => null) : Promise.resolve(null),
+    needsDirectorySector ? loadNordicQuotes(forceLive).catch(() => null) : Promise.resolve(null),
+  ]);
 
-  // Overlay any missing fundamental fields returned null by backend with snapshot fundamentals
-  if (snapshot?.fundamentals) {
-    unique.forEach((sym) => {
-      const m = metrics[sym];
-      if (!m) return;
-      const sf = snapshot.fundamentals?.[resolveSnapshotSymbol(sym)];
-      if (!sf) return;
-      metrics[sym] = {
-        ...m,
-        sma50: m.sma50 ?? sf.sma50 ?? null,
-        sma200: m.sma200 ?? sf.sma200 ?? null,
-        pe: m.pe ?? sf.pe ?? null,
-        trailingPE: m.trailingPE ?? sf.trailingPE ?? null,
-        forwardPE: m.forwardPE ?? sf.forwardPE ?? null,
-        avgPe: m.avgPe ?? sf.avgPe ?? null,
-        medianPe: m.medianPe ?? sf.medianPe ?? null,
-        peHistory: m.peHistory.length > 0 ? m.peHistory : sf.peHistory || [],
-        analystTargetPrice: m.analystTargetPrice ?? sf.analystTargetPrice ?? null,
-        analystTargetLow: m.analystTargetLow ?? sf.analystTargetLow ?? null,
-        analystTargetHigh: m.analystTargetHigh ?? sf.analystTargetHigh ?? null,
-        analystTargetMedian: m.analystTargetMedian ?? sf.analystTargetMedian ?? null,
-        analystCount: m.analystCount ?? sf.analystCount ?? null,
-        recommendationKey: m.recommendationKey ?? sf.recommendationKey ?? null,
-        netDebt: m.netDebt ?? sf.netDebt ?? null,
-        totalDebt: m.totalDebt ?? sf.totalDebt ?? null,
-        totalCash: m.totalCash ?? sf.totalCash ?? null,
-        ebitda: m.ebitda ?? sf.ebitda ?? null,
-        debtToEbitda: m.debtToEbitda ?? sf.debtToEbitda ?? null,
-        netDebtToEbitda: m.netDebtToEbitda ?? sf.netDebtToEbitda ?? null,
-        financialCurrency: m.financialCurrency ?? sf.financialCurrency ?? null,
-        sector: m.sector ?? sf.sector ?? null,
-      };
-    });
-  }
+  // Overlay any missing fundamental fields or sectors returned null by backend with snapshot/directory metadata
+  unique.forEach((sym) => {
+    const m = metrics[sym];
+    if (!m) return;
+    const snapSym = resolveSnapshotSymbol(sym);
+    const sf = snapshot?.fundamentals?.[snapSym];
+    const dirSector = getDirectorySector(sym) || nordicPreload?.quotes?.[snapSym]?.sec || null;
+    metrics[sym] = {
+      ...m,
+      sma50: m.sma50 ?? sf?.sma50 ?? null,
+      sma200: m.sma200 ?? sf?.sma200 ?? null,
+      pe: m.pe ?? sf?.pe ?? null,
+      trailingPE: m.trailingPE ?? sf?.trailingPE ?? null,
+      forwardPE: m.forwardPE ?? sf?.forwardPE ?? null,
+      avgPe: m.avgPe ?? sf?.avgPe ?? null,
+      medianPe: m.medianPe ?? sf?.medianPe ?? null,
+      peHistory: m.peHistory.length > 0 ? m.peHistory : sf?.peHistory || [],
+      analystTargetPrice: m.analystTargetPrice ?? sf?.analystTargetPrice ?? null,
+      analystTargetLow: m.analystTargetLow ?? sf?.analystTargetLow ?? null,
+      analystTargetHigh: m.analystTargetHigh ?? sf?.analystTargetHigh ?? null,
+      analystTargetMedian: m.analystTargetMedian ?? sf?.analystTargetMedian ?? null,
+      analystCount: m.analystCount ?? sf?.analystCount ?? null,
+      recommendationKey: m.recommendationKey ?? sf?.recommendationKey ?? null,
+      netDebt: m.netDebt ?? sf?.netDebt ?? null,
+      totalDebt: m.totalDebt ?? sf?.totalDebt ?? null,
+      totalCash: m.totalCash ?? sf?.totalCash ?? null,
+      ebitda: m.ebitda ?? sf?.ebitda ?? null,
+      debtToEbitda: m.debtToEbitda ?? sf?.debtToEbitda ?? null,
+      netDebtToEbitda: m.netDebtToEbitda ?? sf?.netDebtToEbitda ?? null,
+      financialCurrency: m.financialCurrency ?? sf?.financialCurrency ?? null,
+      sector: m.sector ?? sf?.sector ?? dirSector ?? null,
+    };
+  });
 
   const missing = unique.filter((s) => !metrics[s]);
-  const nordic = missing.length > 0 ? await loadNordicQuotes(forceLive).catch(() => null) : null;
+  const nordic = nordicPreload || (missing.length > 0 ? await loadNordicQuotes(forceLive).catch(() => null) : null);
   if (missing.length > 0 && Object.keys(metrics).length === 0 && (snapshot?.updatedAt || nordic?.updatedAt)) {
     fetchedAt = snapshot?.updatedAt || nordic?.updatedAt || fetchedAt;
   }
@@ -852,7 +885,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: sf?.debtToEbitda ?? null,
           netDebtToEbitda: sf?.netDebtToEbitda ?? null,
           financialCurrency: sf?.financialCurrency ?? null,
-          sector: sf?.sector ?? null,
+          sector: sf?.sector ?? nordicHit?.entry?.sec ?? getDirectorySector(sym) ?? null,
           fetchedAt: snapshot?.updatedAt || now,
           source: 'snapshot',
         };
@@ -889,7 +922,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: sf?.debtToEbitda ?? null,
           netDebtToEbitda: sf?.netDebtToEbitda ?? null,
           financialCurrency: sf?.financialCurrency ?? null,
-          sector: sf?.sector ?? null,
+          sector: sf?.sector ?? nordicHit?.entry?.sec ?? getDirectorySector(sym) ?? null,
           fetchedAt: snapshot?.updatedAt || now,
           source: 'snapshot',
         };
@@ -926,7 +959,7 @@ export async function fetchWatchlistMetrics(
           debtToEbitda: null,
           netDebtToEbitda: null,
           financialCurrency: null,
-          sector: null,
+          sector: getDirectorySector(sym) ?? null,
           fetchedAt: now,
           source: 'fallback',
         };

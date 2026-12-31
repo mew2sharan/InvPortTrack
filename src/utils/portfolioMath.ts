@@ -1154,6 +1154,36 @@ function matchSectorByKeywords(name: string): string | null {
   return null;
 }
 
+const SECTOR_CANONICAL_ALIASES: Record<string, string> = {
+  'health care': 'Healthcare',
+  healthcare: 'Healthcare',
+  'information technology': 'Technology',
+  technology: 'Technology',
+  'tech': 'Technology',
+  financials: 'Financial Services',
+  finance: 'Financial Services',
+  'financial services': 'Financial Services',
+  'consumer discretionary': 'Consumer Cyclical',
+  'consumer cyclical': 'Consumer Cyclical',
+  'consumer staples': 'Consumer Defensive',
+  'consumer defensive': 'Consumer Defensive',
+  telecommunications: 'Communication Services',
+  communications: 'Communication Services',
+  'communication services': 'Communication Services',
+  materials: 'Basic Materials',
+  'basic materials': 'Basic Materials',
+  industrials: 'Industrials',
+  energy: 'Energy',
+  utilities: 'Utilities',
+  'real estate': 'Real Estate',
+};
+
+function canonicalizeSector(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return SECTOR_CANONICAL_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
+
 export function resolveWatchlistSector(params: {
   ticker: string;
   name?: string;
@@ -1163,10 +1193,10 @@ export function resolveWatchlistSector(params: {
 }): string {
   const { ticker, name = '', assetType, liveSector, overrideSector } = params;
   if (overrideSector && overrideSector.trim()) {
-    return overrideSector.trim();
+    return canonicalizeSector(overrideSector);
   }
   if (liveSector && liveSector.trim()) {
-    return liveSector.trim();
+    return canonicalizeSector(liveSector);
   }
 
   const upper = ticker.trim().toUpperCase();

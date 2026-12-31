@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Bell,
   Briefcase,
+  Clock,
   DollarSign,
   Eye,
   FilePlus2,
@@ -38,7 +39,7 @@ import {
   WatchlistAssetType,
   WatchlistItem,
 } from './types/portfolio';
-import { clearAccessToken, googleSignIn, initAuth, logout } from './services/auth';
+import { clearAccessToken, googleSignIn, initAuth, logout, requestSilentToken } from './services/auth';
 import {
   DEFAULT_COLUMN_MAP,
   DEFAULT_HEADERS,
@@ -168,10 +169,16 @@ export default function App() {
   // Auth state (strict in-memory accessToken)
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [inactivityLoggedOut, setInactivityLoggedOut] = useState(false);
+  const [sessionWarningDeadline, setSessionWarningDeadline] = useState<number | null>(null);
+  const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(300);
+  const [renewingSession, setRenewingSession] = useState(false);
+  const [sessionRenewError, setSessionRenewError] = useState<string | null>(null);
 
   // Navigation & UI chrome
   const [activeNav, setActiveNav] = useState<NavSection>('overview');
@@ -340,17 +347,22 @@ export default function App() {
     return map;
   }, [connectedSheet, watchlistTab, sheetWatchlist, watchlistItems, localHoldingTargets, sheetHoldings]);
 
-  // Firebase Auth initialization
+  // Auth initialization
   useEffect(() => {
     const unsub = initAuth(
-      (authedUser, token) => {
+      (authedUser, token, expiresAt) => {
         setUser(authedUser);
         setAccessToken(token);
+        setTokenExpiresAt(expiresAt);
         setSessionExpired(false);
+        setInactivityLoggedOut(false);
+        setSessionWarningDeadline(null);
         setAuthReady(true);
       },
       () => {
         setAccessToken(null);
+        setTokenExpiresAt(null);
+        setSessionWarningDeadline(null);
         setAuthReady(true);
       }
     );
@@ -360,8 +372,97 @@ export default function App() {
   const handleAuthExpired = useCallback(() => {
     clearAccessToken();
     setAccessToken(null);
+    setTokenExpiresAt(null);
+    setSessionWarningDeadline(null);
+    setInactivityLoggedOut(false);
     setSessionExpired(true);
   }, []);
+
+  const handleInactivityLogout = useCallback(async () => {
+    await logout();
+    setUser(null);
+    setAccessToken(null);
+    setTokenExpiresAt(null);
+    setSessionWarningDeadline(null);
+    setSessionRenewError(null);
+    setRenewingSession(false);
+    setConnectedSheet(null);
+    setTrades([]);
+    setSheetHoldings([]);
+    setHoldingsTab(null);
+    holdingsAutoInitKeyRef.current = '';
+    setInactivityLoggedOut(true);
+    setSessionExpired(true);
+  }, []);
+
+  const handleKeepSessionActive = useCallback(async () => {
+    setRenewingSession(true);
+    setSessionRenewError(null);
+    try {
+      const silent = await requestSilentToken();
+      if (silent) {
+        setUser(silent.user);
+        setAccessToken(silent.accessToken);
+        setTokenExpiresAt(silent.expiresAt);
+        setSessionWarningDeadline(null);
+        setSessionExpired(false);
+        setInactivityLoggedOut(false);
+        pushToast('Session Extended', 'Your Google session has been kept active.', 'info');
+        return;
+      }
+
+      const interactive = await googleSignIn();
+      setUser(interactive.user);
+      setAccessToken(interactive.accessToken);
+      setTokenExpiresAt(interactive.expiresAt);
+      setSessionWarningDeadline(null);
+      setSessionExpired(false);
+      setInactivityLoggedOut(false);
+      pushToast('Session Extended', 'Your Google session has been refreshed.', 'info');
+    } catch (err: any) {
+      setSessionRenewError(
+        err?.message || 'Unable to refresh Google session right now. Please try again or sign in.'
+      );
+    } finally {
+      setRenewingSession(false);
+    }
+  }, [pushToast]);
+
+  // Monitor Google OAuth token expiration: warn 5 minutes before expiry and auto-logout if no response within 5 mins
+  useEffect(() => {
+    if (!accessToken || !tokenExpiresAt) return;
+
+    const WARNING_WINDOW_MS = 5 * 60 * 1000;
+
+    const checkExpiry = () => {
+      const now = Date.now();
+      if (sessionWarningDeadline !== null) {
+        const remainingMs = sessionWarningDeadline - now;
+        const left = Math.max(0, Math.ceil(remainingMs / 1000));
+        setSessionSecondsLeft(left);
+        if (remainingMs <= 0) {
+          void handleInactivityLogout();
+        }
+        return;
+      }
+
+      const msUntilExpiry = tokenExpiresAt - now;
+      if (msUntilExpiry <= 0) {
+        void handleInactivityLogout();
+        return;
+      }
+      if (msUntilExpiry <= WARNING_WINDOW_MS) {
+        const deadline = now + Math.min(WARNING_WINDOW_MS, msUntilExpiry);
+        setSessionWarningDeadline(deadline);
+        setSessionSecondsLeft(Math.max(1, Math.ceil((deadline - now) / 1000)));
+        setSessionRenewError(null);
+      }
+    };
+
+    checkExpiry();
+    const timerId = window.setInterval(checkExpiry, 1000);
+    return () => window.clearInterval(timerId);
+  }, [accessToken, tokenExpiresAt, sessionWarningDeadline, handleInactivityLogout]);
 
   // Load trades, holdings, dividends, funds, and watchlist from Google Sheet
   const loadTrades = useCallback(
@@ -1152,6 +1253,10 @@ export default function App() {
       const result = await googleSignIn();
       setUser(result.user);
       setAccessToken(result.accessToken);
+      setTokenExpiresAt(result.expiresAt);
+      setSessionWarningDeadline(null);
+      setSessionRenewError(null);
+      setInactivityLoggedOut(false);
       setSessionExpired(false);
     } catch (err: any) {
       if (err?.code === 'auth/popup-closed-by-user') {
@@ -1168,11 +1273,15 @@ export default function App() {
     await logout();
     setUser(null);
     setAccessToken(null);
+    setTokenExpiresAt(null);
+    setSessionWarningDeadline(null);
+    setSessionRenewError(null);
     setConnectedSheet(null);
     setTrades([]);
     setSheetHoldings([]);
     setHoldingsTab(null);
     holdingsAutoInitKeyRef.current = '';
+    setInactivityLoggedOut(false);
     setSessionExpired(false);
   };
 
@@ -2005,6 +2114,7 @@ export default function App() {
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((prev) => !prev)}
         sessionExpired={sessionExpired}
+        inactivityLoggedOut={inactivityLoggedOut}
       />
     );
   }
@@ -2914,6 +3024,69 @@ export default function App() {
 
       {/* Mandatory Explicit Confirmation Modal for ALL Google Sheets Mutations */}
       <ConfirmModal request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+
+      {/* Google Session Expiry Check Modal (prompts 5 mins before token expiration) */}
+      {sessionWarningDeadline !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-expiry-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#0c0e14]">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-400">
+                <Clock className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="session-expiry-title"
+                  className="font-display text-base font-semibold text-slate-900 dark:text-white"
+                >
+                  Are you still active?
+                </h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  Your Google account session is about to expire. Would you like to keep the page active?
+                </p>
+                <div className="mt-3 flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900/70">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Automatic sign-out in
+                  </span>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                    {String(Math.floor(sessionSecondsLeft / 60)).padStart(2, '0')}:
+                    {String(sessionSecondsLeft % 60).padStart(2, '0')}
+                  </span>
+                </div>
+                {sessionRenewError && (
+                  <p className="mt-2.5 text-xs text-rose-600 dark:text-rose-400">
+                    {sessionRenewError}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                disabled={renewingSession}
+                className="rounded-md border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Sign Out Now
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleKeepSessionActive()}
+                disabled={renewingSession}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+              >
+                {renewingSession && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                <span>{renewingSession ? 'Refreshing Session...' : 'Yes, Keep Active'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Live Push Alert & Sync Toast Stack */}
       {toasts.length > 0 && (

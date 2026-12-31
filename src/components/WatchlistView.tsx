@@ -27,8 +27,10 @@ import {
   WatchlistMetrics,
 } from '../types/portfolio';
 import {
+  ensureDirectoryLoaded,
   fetchMarketChart,
   fetchWatchlistMetrics,
+  getDirectorySector,
   QuoteSource,
   searchMarketTickers,
 } from '../services/marketApi';
@@ -286,6 +288,19 @@ export function WatchlistView({
   const searchReqIdRef = useRef(0);
   const lastSearchQueryRef = useRef('');
   const prevSymbolsRef = useRef<Set<string>>(new Set());
+  const [directoryReadyTick, setDirectoryReadyTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void ensureDirectoryLoaded().then((loaded) => {
+      if (active && loaded) {
+        setDirectoryReadyTick((n) => n + 1);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -658,7 +673,7 @@ export function WatchlistView({
           ticker: sym,
           name: displayName,
           assetType: item.assetType,
-          liveSector: m?.sector,
+          liveSector: m?.sector || getDirectorySector(sym),
         });
         const sector = sectorOverrides[sym] || autoSector;
         return { item, m, displayName, autoSector, sector };
@@ -713,7 +728,7 @@ export function WatchlistView({
     });
 
     return mapped;
-  }, [items, metricsMap, sectorOverrides, filterTab, tableFilter, sortKey, sortDir]);
+  }, [items, metricsMap, sectorOverrides, filterTab, tableFilter, sortKey, sortDir, directoryReadyTick]);
 
   const sectorSections = useMemo(() => {
     const groups = new Map<string, typeof rows>();
