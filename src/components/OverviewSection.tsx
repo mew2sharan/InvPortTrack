@@ -6,7 +6,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from 'recharts';
-import { ArrowRight, Plus, RefreshCw, TrendingUp } from 'lucide-react';
+import { ArrowRight, Plus, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   ChartRange,
   DividendRecord,
@@ -16,8 +16,14 @@ import {
   NavSection,
   PortfolioSummary,
   Trade,
+  WatchlistItem,
 } from '../types/portfolio';
-import { fetchFxRates, fetchMarketChart } from '../services/marketApi';
+import {
+  fetchFxRates,
+  fetchMarketChart,
+  fetchSmaCrossSignals,
+  SmaCrossSignal,
+} from '../services/marketApi';
 import { convertAmount } from '../utils/fundMath';
 import {
   formatCurrency,
@@ -53,6 +59,7 @@ const QUICK_RANGES: { id: ChartRange; label: string }[] = [
 interface OverviewSectionProps {
   summary: PortfolioSummary;
   holdings: Holding[];
+  watchlist?: WatchlistItem[];
   trades: Trade[];
   quotes: Record<string, MarketQuote>;
   fxRatesToSek?: Record<string, number>;
@@ -67,6 +74,7 @@ interface OverviewSectionProps {
 export function OverviewSection({
   summary,
   holdings,
+  watchlist = [],
   trades,
   quotes,
   fxRatesToSek: fxProp,
@@ -244,6 +252,133 @@ export function OverviewSection({
       active = false;
     };
   }, [selectedSymbol, chartRange, chartRefreshTick]);
+
+  const trackedCrossStocks = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        symbol: string;
+        name: string;
+        inHoldings: boolean;
+        inWatchlist: boolean;
+      }
+    >();
+
+    for (const h of holdings) {
+      const sym = h.ticker.trim().toUpperCase();
+      if (!sym) continue;
+      const existing = map.get(sym);
+      if (existing) {
+        existing.inHoldings = true;
+      } else {
+        map.set(sym, {
+          symbol: sym,
+          name: h.name || sym,
+          inHoldings: true,
+          inWatchlist: false,
+        });
+      }
+    }
+
+    for (const w of watchlist) {
+      if (w.assetType !== 'STOCK') continue;
+      const sym = w.ticker.trim().toUpperCase();
+      if (!sym) continue;
+      const existing = map.get(sym);
+      if (existing) {
+        existing.inWatchlist = true;
+        if ((!existing.name || existing.name === sym) && w.name) {
+          existing.name = w.name;
+        }
+      } else {
+        map.set(sym, {
+          symbol: sym,
+          name: w.name || sym,
+          inHoldings: false,
+          inWatchlist: true,
+        });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [holdings, watchlist]);
+
+  const trackedCrossSymbolsKey = useMemo(
+    () => trackedCrossStocks.map((s) => s.symbol).sort().join(','),
+    [trackedCrossStocks]
+  );
+
+  const [crossSignals, setCrossSignals] = useState<Record<string, SmaCrossSignal>>({});
+  const [loadingCrosses, setLoadingCrosses] = useState(false);
+  const [crossRefreshTick, setCrossRefreshTick] = useState(0);
+  const [crossWindowFilter, setCrossWindowFilter] = useState<'all' | 'recent'>('all');
+
+  useEffect(() => {
+    let active = true;
+    const symbols = trackedCrossSymbolsKey ? trackedCrossSymbolsKey.split(',') : [];
+    if (symbols.length === 0) {
+      setCrossSignals({});
+      setLoadingCrosses(false);
+      return;
+    }
+
+    const loadCrosses = async () => {
+      setLoadingCrosses(true);
+      try {
+        const result = await fetchSmaCrossSignals(symbols, crossRefreshTick > 0);
+        if (active) setCrossSignals(result);
+      } catch {
+        if (active) setCrossSignals({});
+      } finally {
+        if (active) setLoadingCrosses(false);
+      }
+    };
+
+    void loadCrosses();
+    return () => {
+      active = false;
+    };
+  }, [trackedCrossSymbolsKey, crossRefreshTick]);
+
+  const { goldenCrossRows, deathCrossRows, recentCrossCount } = useMemo(() => {
+    const golden: Array<{
+      symbol: string;
+      name: string;
+      inHoldings: boolean;
+      inWatchlist: boolean;
+      signal: SmaCrossSignal;
+    }> = [];
+    const death: typeof golden = [];
+    let recentCount = 0;
+
+    for (const item of trackedCrossStocks) {
+      const sig = crossSignals[item.symbol];
+      if (!sig) continue;
+      const isRecent = sig.calendarDaysAgo !== null && sig.calendarDaysAgo <= 30;
+      if (isRecent) recentCount += 1;
+      if (crossWindowFilter === 'recent' && !isRecent) continue;
+
+      const entry = { ...item, signal: sig };
+      if (sig.signal === 'GOLDEN') golden.push(entry);
+      else death.push(entry);
+    }
+
+    const sortRows = (a: (typeof golden)[number], b: (typeof golden)[number]) => {
+      const aDays = a.signal.calendarDaysAgo;
+      const bDays = b.signal.calendarDaysAgo;
+      if (aDays !== null && bDays !== null) {
+        return aDays - bDays || Math.abs(b.signal.spreadPercent) - Math.abs(a.signal.spreadPercent);
+      }
+      if (aDays !== null) return -1;
+      if (bDays !== null) return 1;
+      return Math.abs(b.signal.spreadPercent) - Math.abs(a.signal.spreadPercent);
+    };
+
+    golden.sort(sortRows);
+    death.sort(sortRows);
+
+    return { goldenCrossRows: golden, deathCrossRows: death, recentCrossCount: recentCount };
+  }, [trackedCrossStocks, crossSignals, crossWindowFilter]);
 
   const selectedHolding = useMemo(
     () => holdings.find((h) => h.ticker.toUpperCase() === selectedSymbol.toUpperCase()),
@@ -929,6 +1064,240 @@ export function OverviewSection({
           )}
         </section>
       </div>
+
+      {/* Golden Cross & Death Cross Signals */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                Golden Cross &amp; Death Cross
+              </h2>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {goldenCrossRows.length} Golden · {deathCrossRows.length} Death
+                {recentCrossCount > 0 ? ` · ${recentCrossCount} ≤30d` : ''}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              SMA50 vs SMA200 trend crossovers across your {trackedCrossStocks.length} Holdings &amp; Watchlist stocks
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setCrossWindowFilter('all')}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  crossWindowFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                All Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setCrossWindowFilter('recent')}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  crossWindowFilter === 'recent'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Recent ≤30d ({recentCrossCount})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCrossRefreshTick((t) => t + 1)}
+              disabled={loadingCrosses || trackedCrossStocks.length === 0}
+              aria-label="Refresh cross signals"
+              title="Refresh SMA50 / SMA200 cross signals"
+              className="rounded-md border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCrosses ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {trackedCrossStocks.length === 0 ? (
+          <div className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
+            Add stocks to your Holdings or Watchlist to monitor Golden Cross and Death Cross signals.
+          </div>
+        ) : loadingCrosses && Object.keys(crossSignals).length === 0 ? (
+          <div className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400">
+            Scanning daily SMA50 and SMA200 moving averages across {trackedCrossStocks.length} stocks...
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-2 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
+            {/* Golden Cross Column */}
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-emerald-50/40 px-4 py-2 dark:border-slate-800/80 dark:bg-emerald-950/15">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <TrendingUp className="h-3.5 w-3.5" />
+                  <span>Golden Cross (SMA50 &gt; SMA200)</span>
+                </div>
+                <span className="font-mono text-[11px] tabular-nums text-emerald-700/80 dark:text-emerald-400/80">
+                  {goldenCrossRows.length}
+                </span>
+              </div>
+              {goldenCrossRows.length === 0 ? (
+                <div className="px-4 py-4 text-xs text-slate-500 dark:text-slate-400">
+                  {crossWindowFilter === 'recent'
+                    ? 'No stocks crossed into Golden Cross within the last 30 days.'
+                    : 'No tracked stocks are currently in a Golden Cross.'}
+                </div>
+              ) : (
+                <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/60">
+                  {goldenCrossRows.map(({ symbol, name, inHoldings, inWatchlist, signal }) => {
+                    const isFresh =
+                      signal.calendarDaysAgo !== null && signal.calendarDaysAgo <= 30;
+                    const sourceLabel =
+                      inHoldings && inWatchlist
+                        ? 'Holding · Watchlist'
+                        : inHoldings
+                          ? 'Holding'
+                          : 'Watchlist';
+                    return (
+                      <button
+                        key={symbol}
+                        type="button"
+                        onClick={() => onInspectTicker(symbol)}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-900/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                              {symbol}
+                            </span>
+                            <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                              {name}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {sourceLabel}
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            {signal.crossIsoDate ? (
+                              <span
+                                className={
+                                  isFresh
+                                    ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }
+                              >
+                                {signal.calendarDaysAgo === 0
+                                  ? `Crossed today (${signal.crossIsoDate})`
+                                  : `Crossed ${signal.calendarDaysAgo}d ago (${signal.crossIsoDate})`}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500">
+                                Established (&gt;1Y)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                            +{signal.spreadPercent.toFixed(2)}%
+                          </div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {signal.sma50.toFixed(1)} / {signal.sma200.toFixed(1)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Death Cross Column */}
+            <div className="flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-rose-50/40 px-4 py-2 dark:border-slate-800/80 dark:bg-rose-950/15">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-400">
+                  <TrendingDown className="h-3.5 w-3.5" />
+                  <span>Death Cross (SMA50 &lt; SMA200)</span>
+                </div>
+                <span className="font-mono text-[11px] tabular-nums text-rose-700/80 dark:text-rose-400/80">
+                  {deathCrossRows.length}
+                </span>
+              </div>
+              {deathCrossRows.length === 0 ? (
+                <div className="px-4 py-4 text-xs text-slate-500 dark:text-slate-400">
+                  {crossWindowFilter === 'recent'
+                    ? 'No stocks crossed into Death Cross within the last 30 days.'
+                    : 'No tracked stocks are currently in a Death Cross.'}
+                </div>
+              ) : (
+                <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/60">
+                  {deathCrossRows.map(({ symbol, name, inHoldings, inWatchlist, signal }) => {
+                    const isFresh =
+                      signal.calendarDaysAgo !== null && signal.calendarDaysAgo <= 30;
+                    const sourceLabel =
+                      inHoldings && inWatchlist
+                        ? 'Holding · Watchlist'
+                        : inHoldings
+                          ? 'Holding'
+                          : 'Watchlist';
+                    return (
+                      <button
+                        key={symbol}
+                        type="button"
+                        onClick={() => onInspectTicker(symbol)}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-900/50"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                              {symbol}
+                            </span>
+                            <span className="truncate text-xs text-slate-500 dark:text-slate-400">
+                              {name}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {sourceLabel}
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            {signal.crossIsoDate ? (
+                              <span
+                                className={
+                                  isFresh
+                                    ? 'font-medium text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }
+                              >
+                                {signal.calendarDaysAgo === 0
+                                  ? `Crossed today (${signal.crossIsoDate})`
+                                  : `Crossed ${signal.calendarDaysAgo}d ago (${signal.crossIsoDate})`}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 dark:text-slate-500">
+                                Established (&gt;1Y)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <div className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                            {signal.spreadPercent.toFixed(2)}%
+                          </div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                            {signal.sma50.toFixed(1)} / {signal.sma200.toFixed(1)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Holdings Summary Table */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-[#09090b]">

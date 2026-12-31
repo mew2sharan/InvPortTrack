@@ -2297,6 +2297,7 @@ export default function App() {
             <OverviewSection
               summary={combinedSummary}
               holdings={holdings}
+              watchlist={connectedSheet && watchlistTab ? sheetWatchlist : watchlistItems}
               trades={allTradesForCharts}
               quotes={quotes}
               fxRatesToSek={fxRatesToSek}

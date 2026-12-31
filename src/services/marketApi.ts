@@ -1775,3 +1775,144 @@ export async function fetchDividendInfo(
   });
   return result;
 }
+
+export type SmaCrossSignalType = 'GOLDEN' | 'DEATH';
+
+export interface SmaCrossSignal {
+  symbol: string;
+  signal: SmaCrossSignalType;
+  price: number | null;
+  sma50: number;
+  sma200: number;
+  spreadPercent: number;
+  crossIsoDate: string | null;
+  tradingDaysAgo: number | null;
+  calendarDaysAgo: number | null;
+  latestIsoDate: string | null;
+}
+
+export async function fetchSmaCrossSignals(
+  symbols: string[],
+  forceRefresh = false
+): Promise<Record<string, SmaCrossSignal>> {
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  if (unique.length === 0) return {};
+
+  const signals: Record<string, SmaCrossSignal> = {};
+  const missingForFallback: string[] = [];
+
+  const batchSize = 5;
+  for (let i = 0; i < unique.length; i += batchSize) {
+    const batch = unique.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (sym) => {
+        try {
+          const chart = await fetchMarketChart(sym, '1y', forceRefresh);
+          const pts = chart?.points || [];
+          const validPts = pts
+            .map((p, idx) => ({ p, idx }))
+            .filter(({ p }) => typeof p.sma50 === 'number' && typeof p.sma200 === 'number');
+
+          if (validPts.length === 0) {
+            missingForFallback.push(sym);
+            return;
+          }
+
+          const latestEntry = validPts[validPts.length - 1];
+          const latestSma50 = latestEntry.p.sma50!;
+          const latestSma200 = latestEntry.p.sma200!;
+
+          if (latestSma50 === latestSma200 || latestSma200 <= 0) {
+            return;
+          }
+
+          const currentSignal: SmaCrossSignalType = latestSma50 > latestSma200 ? 'GOLDEN' : 'DEATH';
+
+          let lastCross: {
+            type: SmaCrossSignalType;
+            idx: number;
+            isoDate: string;
+            timestamp: number;
+          } | null = null;
+
+          for (let j = 1; j < validPts.length; j++) {
+            const prev = validPts[j - 1].p;
+            const curr = validPts[j].p;
+            const prev50 = prev.sma50!;
+            const prev200 = prev.sma200!;
+            const curr50 = curr.sma50!;
+            const curr200 = curr.sma200!;
+
+            if (prev50 <= prev200 && curr50 > curr200) {
+              lastCross = {
+                type: 'GOLDEN',
+                idx: validPts[j].idx,
+                isoDate: curr.isoDate,
+                timestamp: curr.timestamp,
+              };
+            } else if (prev50 >= prev200 && curr50 < curr200) {
+              lastCross = {
+                type: 'DEATH',
+                idx: validPts[j].idx,
+                isoDate: curr.isoDate,
+                timestamp: curr.timestamp,
+              };
+            }
+          }
+
+          const matchedCross = lastCross && lastCross.type === currentSignal ? lastCross : null;
+          const tradingDaysAgo = matchedCross ? pts.length - 1 - matchedCross.idx : null;
+          const calendarDaysAgo = matchedCross
+            ? Math.max(0, Math.round((latestEntry.p.timestamp - matchedCross.timestamp) / 86400000))
+            : null;
+          const spreadPercent = ((latestSma50 - latestSma200) / latestSma200) * 100;
+
+          signals[sym] = {
+            symbol: sym,
+            signal: currentSignal,
+            price: typeof chart.price === 'number' && chart.price > 0 ? chart.price : latestEntry.p.close,
+            sma50: latestSma50,
+            sma200: latestSma200,
+            spreadPercent,
+            crossIsoDate: matchedCross?.isoDate ?? null,
+            tradingDaysAgo,
+            calendarDaysAgo,
+            latestIsoDate: latestEntry.p.isoDate || null,
+          };
+        } catch {
+          missingForFallback.push(sym);
+        }
+      })
+    );
+  }
+
+  if (missingForFallback.length > 0) {
+    try {
+      const { metrics } = await fetchWatchlistMetrics(missingForFallback, {
+        forceLive: forceRefresh,
+      });
+      for (const sym of missingForFallback) {
+        const m = metrics[sym];
+        if (m && typeof m.sma50 === 'number' && typeof m.sma200 === 'number' && m.sma200 > 0 && m.sma50 !== m.sma200) {
+          signals[sym] = {
+            symbol: sym,
+            signal: m.sma50 > m.sma200 ? 'GOLDEN' : 'DEATH',
+            price: typeof m.price === 'number' && m.price > 0 ? m.price : null,
+            sma50: m.sma50,
+            sma200: m.sma200,
+            spreadPercent: ((m.sma50 - m.sma200) / m.sma200) * 100,
+            crossIsoDate: null,
+            tradingDaysAgo: null,
+            calendarDaysAgo: null,
+            latestIsoDate: null,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal fallback failure
+    }
+  }
+
+  return signals;
+}
+
